@@ -1,0 +1,30 @@
+# Arquivos do jogo (copyright) - nunca versionar
+game/
+*.iso
+*.elf
+SLUS_*
+*.OLF
+
+# Builds
+out/
+build/
+*.user
+.vs/
+ghidra_proj/
+build_ps2recomp.log
+ghidra_export.log
+recomp/output/
+ghidra_export2.log
+recomp.log
+build_game.log
+build_game_nolto.log
+ghidra_overlays.log
+
+# Derivados do jogo (contem codigo/dados do jogo) - nunca versionar
+recomp/overlays/elf/
+recomp/overlays/*/output/
+recomp/overlays/*/recomp.log
+recomp/analyzer/output/
+recomp/analyzer/analyzer.log
+# Execucoes locais (logs e capturas)
+runs/

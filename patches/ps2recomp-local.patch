@@ -1,0 +1,351 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index 8589e09..9535838 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -5,6 +5,7 @@
+ #include "../core/iop_memory.h"
+ #include "ps2x/iop/iop_host.h"
+ #include "ps2x/iop/ps2_path.h"
++#include "ps2x/iop/iso9660_image.h"
+ 
+ #include <algorithm>
+ #include <ctime>
+@@ -281,6 +282,15 @@ namespace ps2x::iop::detail
+                 cpu.gpr[2] = kCdvdReadyComplete;
+                 return true;
+ 
++            case 14: // sceCdTrayReq(mode, u32 *traycnt): the host image never opens the tray.
++                if (a1 != 0u)
++                {
++                    memory.write32(a1, 0u);
++                }
++                lastError = kCdvdErrorNone;
++                cpu.gpr[2] = 1u;
++                return true;
++
+             case 24: // sceCdReadClock
+                 cpu.gpr[2] = readClock(a0) ? 1u : 0u;
+                 return true;
+@@ -631,6 +641,26 @@ namespace ps2x::iop::detail
+                 return false;
+ 
+             const std::string guestPath = memory.readString(nameAddress, 1024u);
++
++            // With a real disc image, report the image's real LSNs: readSectors() reads the image
++            // first, and the EE CD stubs report the same LSNs, so both sides agree.
++            const std::string imagePath = host.hostPath(HostPathKind::CdImage);
++            if (!imagePath.empty())
++            {
++                ps2x::iso9660::Entry entry;
++                if (ps2x::iso9660::Image::shared().find(imagePath, guestPath, entry))
++                {
++                    std::array<uint8_t, 32u> result{};
++                    writeLe32(result.data(), entry.lsn);
++                    writeLe32(result.data() + 4u, entry.size);
++                    std::string leaf = ps2x::iso9660::Image::normalize(guestPath);
++                    leaf = leaf.substr(leaf.find_last_of('\\') + 1u);
++                    std::memcpy(result.data() + 8u, leaf.data(), std::min<size_t>(16u, leaf.size()));
++                    result[24u] = entry.directory ? 2u : 0u;
++                    return memory.writeRam(resultAddress, result.data(), result.size());
++                }
++            }
++
+             IsoNode *node = findVirtualIsoNode(guestPath);
+             if (!node)
+                 return false;
+diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
+index 1d95b1f..1b37080 100644
+--- a/ps2xRuntime/CMakeLists.txt
++++ b/ps2xRuntime/CMakeLists.txt
+@@ -452,6 +452,24 @@ elseif(EXISTS "${ROOT_MAIN_CPP}")
+     list(APPEND RUNNER_SRC_FILES "${ROOT_MAIN_CPP}")
+ endif()
+ 
++# Huge generated functions (MB-sized, literal instruction-by-instruction C++) make the optimizer
++# superlinear and serialize the build when several land in one unity batch. Build them on their
++# own, with lighter optimization. register_functions.cpp only fills a table: no optimization.
++set(PS2X_RUNNER_BIG_FILE_KB 256 CACHE STRING "Generated runner files above this size skip unity and use lighter optimization (0 = off)")
++if(PS2X_RUNNER_BIG_FILE_KB GREATER 0 AND MSVC)
++    foreach(PS2X_RUNNER_SRC IN LISTS RUNNER_SRC_FILES)
++        file(SIZE "${PS2X_RUNNER_SRC}" PS2X_RUNNER_SRC_SIZE)
++        get_filename_component(PS2X_RUNNER_SRC_NAME "${PS2X_RUNNER_SRC}" NAME)
++        if(PS2X_RUNNER_SRC_NAME STREQUAL "register_functions.cpp")
++            set_source_files_properties("${PS2X_RUNNER_SRC}" PROPERTIES
++                SKIP_UNITY_BUILD_INCLUSION ON COMPILE_OPTIONS "/Od;/Ob0")
++        elseif(PS2X_RUNNER_SRC_SIZE GREATER_EQUAL ${PS2X_RUNNER_BIG_FILE_KB}000)
++            set_source_files_properties("${PS2X_RUNNER_SRC}" PROPERTIES
++                SKIP_UNITY_BUILD_INCLUSION ON COMPILE_OPTIONS "/O1;/Ob1")
++        endif()
++    endforeach()
++endif()
++
+ if(PS2X_IS_ANDROID)
+     add_library(ps2EntryRunner SHARED
+         ${RUNNER_SRC_FILES}
+diff --git a/ps2xRuntime/cmake/ReleaseMode.cmake b/ps2xRuntime/cmake/ReleaseMode.cmake
+index ba22f9b..6c2b214 100644
+--- a/ps2xRuntime/cmake/ReleaseMode.cmake
++++ b/ps2xRuntime/cmake/ReleaseMode.cmake
+@@ -12,7 +12,7 @@ function(EnableFastReleaseMode TargetName)
+                 /O2 # speed
+                 /Ob2 # inline aggressively
+                 /Oi # intrinsics
+-                /GL # whole program opt
++                $<$<BOOL:${PS2X_ENABLE_LTO}>:/GL> # whole program opt (only with LTO)
+                 /Gy # function-level linking
+                 /Gw # global data in COMDAT
+                 /GF # string pooling
+@@ -28,7 +28,7 @@ function(EnableFastReleaseMode TargetName)
+         if(TARGET ${TargetName})
+             target_link_options(${TargetName} PRIVATE
+                 $<$<CONFIG:Release>:
+-                    /LTCG # link-time code generation
++                    $<$<BOOL:${PS2X_ENABLE_LTO}>:/LTCG> # link-time code generation (only with LTO)
+                     /OPT:REF # remove unreferenced
+                     /OPT:ICF # fold identical COMDATs
+                 >
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index 06d1dc1..7c90c1a 100644
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -554,4 +554,10 @@ extern const uint32_t g_ps2RecompiledFunctionTableEnd;
+ extern const uint32_t g_ps2RecompiledFunctionTableSlotCount;
+ extern PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[];
+ 
++// Optional hook for games that load code overlays at runtime (several overlays sharing one guest
++// address range). Consulted when an address is not in the generated dense table; returns the
++// recompiled function for the overlay currently resident in guest RAM, or nullptr.
++using PS2OverlayLookupFn = PS2Runtime::RecompiledFunction (*)(const uint8_t *rdram, uint32_t address);
++extern PS2OverlayLookupFn g_ps2OverlayLookup;
++
+ #endif // PS2_RUNTIME_H
+diff --git a/ps2xRuntime/include/runtime/gs/ps2_gs_memory.h b/ps2xRuntime/include/runtime/gs/ps2_gs_memory.h
+index b27b099..7687193 100644
+--- a/ps2xRuntime/include/runtime/gs/ps2_gs_memory.h
++++ b/ps2xRuntime/include/runtime/gs/ps2_gs_memory.h
+@@ -9,6 +9,15 @@
+ #include "types.h"
+ #include "runtime/gs/gs_texture_page_cache.h"
+ 
++// Portable inlining hints: cl.exe has no __attribute__.
++#if defined(_MSC_VER) && !defined(__clang__)
++#define PS2_GS_ALWAYS_INLINE __forceinline
++#define PS2_GS_FLATTEN
++#else
++#define PS2_GS_ALWAYS_INLINE __attribute__((always_inline)) inline
++#define PS2_GS_FLATTEN __attribute__((flatten))
++#endif
++
+ namespace GSMem
+ {
+ 	constexpr usz MEMORY_SIZE = 4_mb;
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
+index 6eaafc7..cffdd1e 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
+@@ -1,5 +1,6 @@
+ #include <algorithm>
+ #include <cctype>
++#include "ps2x/iop/iso9660_image.h"
+ 
+ namespace
+ {
+@@ -12,6 +13,7 @@ namespace
+         uint32_t sizeBytes = 0;
+         uint32_t baseLbn = 0;
+         uint32_t sectors = 0;
++        uint64_t hostOffset = 0; // byte offset of baseLbn inside hostPath (non-zero for a disc image)
+     };
+ 
+     std::unordered_map<std::string, CdFileEntry> g_cdFilesByKey;
+@@ -339,6 +341,26 @@ namespace
+             return true;
+         }
+ 
++        // With a real disc image, use the disc's real LSNs (the IOP cdvdman emulation reports and
++        // reads the same ones, so LSNs handed to IOP streaming modules such as CDSTREAM line up).
++        if (const std::filesystem::path image = getCdImagePath(); !image.empty())
++        {
++            ps2x::iso9660::Entry isoEntry;
++            if (ps2x::iso9660::Image::shared().find(image, ps2Path, isoEntry) && !isoEntry.directory)
++            {
++                CdFileEntry entry;
++                entry.hostPath = image;
++                entry.sizeBytes = isoEntry.size;
++                entry.baseLbn = isoEntry.lsn;
++                entry.sectors = sectorsForBytes(isoEntry.size);
++                entry.hostOffset = static_cast<uint64_t>(isoEntry.lsn) * kCdSectorSize;
++                g_cdFilesByKey.emplace(key, entry);
++                entryOut = entry;
++                g_lastCdError = 0;
++                return true;
++            }
++        }
++
+         const std::filesystem::path root = getCdRootPath();
+         std::filesystem::path path = cdHostPath(ps2Path);
+         std::error_code ec;
+@@ -443,7 +465,7 @@ namespace
+             }
+ 
+             const uint64_t relativeLbn = static_cast<uint64_t>(lbn - entry.baseLbn);
+-            const uint64_t offset = relativeLbn * kCdSectorSize;
++            const uint64_t offset = entry.hostOffset + relativeLbn * kCdSectorSize;
+             return readHostRange(entry.hostPath, offset, dst, byteCount);
+         }
+ 
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+index 010bda4..0d38c3c 100644
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -346,7 +346,7 @@ namespace
+         }
+     }
+ 
+-    __attribute__((always_inline)) inline bool passesAlphaTest(uint64_t testReg, uint8_t alpha)
++    PS2_GS_ALWAYS_INLINE bool passesAlphaTest(uint64_t testReg, uint8_t alpha)
+     {
+         if ((testReg & 0x1u) == 0u)
+             return true;
+@@ -395,7 +395,7 @@ namespace
+     };
+ 
+     // Runs for every pixel; as a call it showed up on its own in raster profiles.
+-    __attribute__((always_inline)) inline PixelWriteMask classifyAlphaTest(uint64_t testReg, uint8_t alpha, uint8_t framePsm)
++    PS2_GS_ALWAYS_INLINE PixelWriteMask classifyAlphaTest(uint64_t testReg, uint8_t alpha, uint8_t framePsm)
+     {
+         const bool pass = passesAlphaTest(testReg, alpha);
+         if (pass)
+@@ -2315,7 +2315,7 @@ namespace
+     // Calls write(frameTag, depthTag) with the target formats as compile-time constants for the
+     // combinations 3D scenes draw with, and as GSCpuBackend::kAnyTarget otherwise.
+     template <typename Write>
+-    __attribute__((always_inline)) inline void dispatchTargetFormats(uint32_t fpsm, uint32_t zpsm, Write &&write)
++    PS2_GS_ALWAYS_INLINE void dispatchTargetFormats(uint32_t fpsm, uint32_t zpsm, Write &&write)
+     {
+         constexpr uint32_t kAny = 0xFFu;
+         auto withDepth = [&](auto frameTag)
+@@ -2444,7 +2444,7 @@ namespace
+ }
+ 
+ // Runs for most pixels of a tracked batch; as a call it cost about 5% of their raster time.
+-__attribute__((always_inline)) inline void GSCpuBackend::RecordUndo(const PixelPipeline &pipe, const uint8_t *pixel, int x, int y)
++PS2_GS_ALWAYS_INLINE void GSCpuBackend::RecordUndo(const PixelPipeline &pipe, const uint8_t *pixel, int x, int y)
+ {
+     // Only RGB24/Z24 targets write tracked pages, so the whole word is the pixel's.
+     const uint32_t offset = static_cast<uint32_t>(pixel - m_vram);
+@@ -2459,13 +2459,13 @@ __attribute__((always_inline)) inline void GSCpuBackend::RecordUndo(const PixelP
+     pipe.undo->push_back(entry);
+ }
+ 
+-__attribute__((always_inline)) inline bool GSCpuBackend::WritePixel(const PixelPipeline &pipe, int x, int y, int z, uint8_t r, uint8_t g, uint8_t b, uint8_t a, uint8_t fog)
++PS2_GS_ALWAYS_INLINE bool GSCpuBackend::WritePixel(const PixelPipeline &pipe, int x, int y, int z, uint8_t r, uint8_t g, uint8_t b, uint8_t a, uint8_t fog)
+ {
+     return WritePixelFor<kAnyTarget, kAnyTarget>(pipe, x, y, z, r, g, b, a, fog);
+ }
+ 
+ template <uint32_t FramePsm, uint32_t DepthPsm>
+-__attribute__((always_inline)) inline bool GSCpuBackend::WritePixelFor(const PixelPipeline &pipe, int x, int y, int z, uint8_t r, uint8_t g, uint8_t b, uint8_t a, uint8_t fog)
++PS2_GS_ALWAYS_INLINE bool GSCpuBackend::WritePixelFor(const PixelPipeline &pipe, int x, int y, int z, uint8_t r, uint8_t g, uint8_t b, uint8_t a, uint8_t fog)
+ {
+     // With the formats fixed, the format switches below fold away and addressing inlines.
+     constexpr bool knownFrame = FramePsm != kAnyTarget;
+@@ -3096,12 +3096,12 @@ GSCpuBackend::TextureAxis GSCpuBackend::PrepareTextureAxis(float coordinate, int
+     return axis;
+ }
+ 
+-__attribute__((always_inline)) inline uint32_t GSCpuBackend::SampleTexel(const TextureSampler &sampler, int u, int v)
++PS2_GS_ALWAYS_INLINE uint32_t GSCpuBackend::SampleTexel(const TextureSampler &sampler, int u, int v)
+ {
+     return ConvertTexel(sampler, sampler.fetch(*sampler.cache, m_vram, sampler.tbp0, sampler.tbw, static_cast<u32>(u), static_cast<u32>(v)));
+ }
+ 
+-__attribute__((always_inline)) inline uint32_t GSCpuBackend::ConvertTexel(const TextureSampler &sampler, uint32_t out)
++PS2_GS_ALWAYS_INLINE uint32_t GSCpuBackend::ConvertTexel(const TextureSampler &sampler, uint32_t out)
+ {
+     if (sampler.clut)
+         return sampler.clut[static_cast<u8>(out)];
+diff --git a/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp b/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
+index ec69e25..94a7355 100644
+--- a/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
++++ b/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
+@@ -258,7 +258,7 @@ namespace GSMem
+     namespace
+     {
+         template <PixelStorageMode psm, const auto& table>
+-        __attribute__((flatten)) u32 FetchTexel(TexturePageCache& cache, const u8* data, u32 bp, u32 bw, u32 x, u32 y)
++        PS2_GS_FLATTEN u32 FetchTexel(TexturePageCache& cache, const u8* data, u32 bp, u32 bw, u32 x, u32 y)
+         {
+             return PixelStorageTraits<psm>::Read(table, data, bp, bw, x, y, &cache);
+         }
+@@ -279,7 +279,7 @@ namespace GSMem
+         }
+ 
+         template <PixelStorageMode psm, const auto& table>
+-        __attribute__((flatten)) void FetchQuad(TexturePageCache& cache, const u8* data, u32 bp, u32 bw, u32 u0, u32 u1, u32 v0, u32 v1, u32* out)
++        PS2_GS_FLATTEN void FetchQuad(TexturePageCache& cache, const u8* data, u32 bp, u32 bw, u32 u0, u32 u1, u32 v0, u32 v1, u32* out)
+         {
+             using Traits = PixelStorageTraits<psm>;
+             constexpr Extent2D extent = Traits::PageExtent();
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index e60e0ba..38b62d5 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1193,10 +1193,17 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
+     return replaceFunction(address, func);
+ }
+ 
++PS2OverlayLookupFn g_ps2OverlayLookup = nullptr;
++
+ bool PS2Runtime::hasFunction(uint32_t address) const
+ {
+     uint32_t slot = 0u;
+-    return generatedFunctionTableSlot(address, slot) && g_ps2RecompiledFunctionTable[slot] != nullptr;
++    if (generatedFunctionTableSlot(address, slot) && g_ps2RecompiledFunctionTable[slot] != nullptr)
++    {
++        return true;
++    }
++    return g_ps2OverlayLookup != nullptr &&
++           g_ps2OverlayLookup(const_cast<PS2Memory &>(m_memory).getRDRAM(), address) != nullptr;
+ }
+ 
+ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
+@@ -1232,6 +1239,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
+         }
+     }
+ 
++    if (g_ps2OverlayLookup != nullptr)
++    {
++        if (RecompiledFunction fn = g_ps2OverlayLookup(m_memory.getRDRAM(), address))
++        {
++            return fn;
++        }
++    }
++
+     std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
+               << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
+               << " tableEnd=0x" << g_ps2RecompiledFunctionTableEnd
+diff --git a/ps2xRuntime/src/main.cpp b/ps2xRuntime/src/main.cpp
+index 563bcbd..c71f3b1 100644
+--- a/ps2xRuntime/src/main.cpp
++++ b/ps2xRuntime/src/main.cpp
+@@ -220,6 +220,19 @@ int main(int argc, char *argv[])
+             return 1;
+         }
+ 
++        // Optional disc image (argv[2] or PS2X_CD_IMAGE): CD reads on both the EE and IOP sides
++        // then use the image's real LSNs instead of a virtual disc built from loose files.
++        {
++            const char *image = (argc >= 3 && argv[2] && argv[2][0] != '\0') ? argv[2] : std::getenv("PS2X_CD_IMAGE");
++            if (image && image[0] != '\0')
++            {
++                PS2Runtime::IoPaths ioPaths = PS2Runtime::getIoPaths();
++                ioPaths.cdImage = std::filesystem::path(image);
++                PS2Runtime::setIoPaths(ioPaths);
++                std::cout << "Using CD image: " << image << std::endl;
++            }
++        }
++
+         if (!runtime.loadELF(filePathStr))
+         {
+             std::cerr << "Failed to load ELF file: " << filePathStr << std::endl;

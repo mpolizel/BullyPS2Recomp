@@ -1,0 +1,134 @@
+# Notas do projeto BullyPS2Recomp
+
+## Jogo
+- Bully (USA), SLUS_212.69, VER 1.02, NTSC. Entry 0x00100008.
+- ELF stripped (sem simbolos) -> usar Ghidra + ExportPS2Functions.java.
+- 17 overlays de codigo em `OLF\*.OLF`, todos carregados em 0x00756880
+  (CLMR, DBLL, JPEG, MPEG, TRAC e minigames MG*). Precisam ser recompilados a parte.
+- IRX carregados: CDSTREAM, LIBSD, SDRDRV, MCMAN, MCSERV, SIO2MAN, PADMAN, SCREAM, AUDVAG.
+- Arquivos do jogo ficam em `game/` (ignorado pelo git). Nunca versionar.
+
+## Toolchain
+- PS2Recomp como submodulo (`PS2Recomp/`), build: `tools\build_ps2recomp.bat`
+  (MSVC x64 + Ninja do Visual Studio 18 Insiders, Release).
+- Upstream ccc1655 nao compila em cl.exe: usa `__attribute__((flatten/always_inline))`
+  em ps2xRuntime/src/lib/gs. Aplicar `patches/ps2recomp-local.patch`:
+  `git -C PS2Recomp apply ..\patches\ps2recomp-local.patch`
+- clang-cl NAO e alternativa: falha em /Qspectre-, /GL e no SDL2/imgui do ps2xStudio.
+- ps2x_tests: 6 falhas, todas em testes de rasterizacao paralela / alpha-test do GS.
+- Ghidra 12.1.2 + extensao ghidra-emotionengine-reloaded v2.1.39 (linguagem r5900:LE:32:default).
+  Export headless: `tools\ghidra_export.bat` -> `recomp\config.toml` + `recomp\functions.csv`.
+
+## Primeira recompilacao (2026-11-27)
+- `ps2_recomp recomp/config.toml`: sucesso em ~3 min, 94.977 funcoes/labels -> 94.980 arquivos, 952 MB em recomp/output.
+- 33.495 instrucoes nao decodificadas, concentradas em 8 funcoes: FUN_003efa10 (19.492),
+  entry_0056e184 (12.472), entry_005bd604, entry_005c4450, entry_0056cfe0, entry_005bd500, caseD_20, caseD_30.
+  Os bytes "crus" sao ASCII (ex.: 0x41455241 = "AREA") -> dados tratados como codigo.
+  FUN_003efa10 vaza ate 0x5e27xx (os mesmos enderecos dos erros de Pcode do Ghidra).
+  -> CORRIGIDO, ver abaixo.
+
+## Mapa de memoria do segmento unico (0x00100000-0x005E4800)
+| Intervalo | Conteudo | Tratamento |
+|---|---|---|
+| 0x00100000-0x0053E7F8 | texto principal EE | recompilar |
+| 0x0053E7F8-0x0056CD00 | dados | limpar |
+| 0x0056CD00-0x0056E240 | codigo de kernel (j p/ 0x0007xxxx -> roda em 0x8007xxxx) | limpar (HLE do runtime) |
+| 0x0056E240-0x005CA700 | dados (strings/tabelas) | limpar |
+| 0x005CA700-0x005D29A8 | codigo EE (364 ponteiros p/ ca; ctors/handlers) | recompilar |
+| 0x005D29A8-0x005E4800 | dados | limpar |
+| 0x00756880+ | overlays OLF (~130 jal do texto principal) | recompilar a parte |
+
+`tools/ghidra/BullyFixCodeRanges.java` limpa esses intervalos antes do export
+(roda automaticamente em `ghidra_export.bat` e `ghidra_rerun_export.bat`).
+
+## Segunda recompilacao (com BullyFixCodeRanges)
+- 17.327 funcoes + 76.507 labels -> 93.837 arquivos. 0 instrucoes nao tratadas, 0 "Unknown MMI".
+- Restam so avisos de JR/JALR nao resolvidos (tabelas de salto / ponteiros), tratados com fallback.
+
+## Requisitos do produto (mesmo modelo do CastlevaniaHoDPS3Recomp)
+- Usuario final baixa so o nosso release e fornece a ISO do Bully (USA). Nada mais para instalar a mao.
+- O instalador faz tudo: valida a ISO (hash), extrai (tools/extract_iso.py), baixa toolchain portatil
+  (com checksum, em cache/), traduz (ps2_recomp + mapa de funcoes versionado no repo) e compila.
+- Python embutido no release; launcher ja compilado (nao contem codigo do jogo).
+- Barra de progresso em todas as etapas: cada etapa imprime `@progress <feito> <total>`;
+  compilacao usa o `[N/M]` do Ninja (como ninja_progress do Castlevania).
+- Build do usuario sem LTO: o link com /GL+/LTCG levou 30+ min e 11+ GB de RAM aqui.
+- Depois: interface de usuario (launcher) e upscaling (resolucao interna maior / DLSS ou similar).
+- patches/ps2recomp-local.patch tambem faz PS2X_ENABLE_LTO=OFF desligar /GL e /LTCG no MSVC
+  (upstream so desligava o IPO do CMake; no MSVC o /GL ficava sempre ligado).
+- Requisito de CPU: o Release usa /arch:AVX2 -> o usuario final precisa de CPU com AVX2.
+
+## Execucoes (2026-11-27)
+- run1: travou em 0x5CA700 (ctor da ilha 2 sem funcao) -> BullyFixCodeRanges recria funcoes da ilha.
+- run2: travou em sceSifInitRpc (FUN_00117b28) rodando o codigo original da lib -> faltavam stubs SCE.
+  tools/merge_sce_stubs.py junta os stubs do ps2_analyzer (banco sce-symbol-scanner embutido): 52 -> 274.
+- run3: SIF RPC ok, IOP carregou os 7 IRX (SIO2MAN, PADMAN, LIBSD, SDRDRV, MCMAN, MCSERV, CDSTREAM),
+  memory card consultado. Para em JAL 0x1f590c (FUN_001f58a0) -> 0x7583D0 = regiao de overlay.
+  Aviso do IOP: "unhandled import cdvdman:14" no CDSTREAM.
+
+## Overlays OLF (formato Metrowerks "MWo3")
+Header 0x40 bytes: +0 magic "MWo3", +4 id (1..0x11), +8 load addr (0x756880), +0xC text size,
++0x10 data size, +0x14 bss size, +0x18/+0x1C faixa de ctors, +0x20 nome. Depois text+data crus,
+carregados em endereco fixo, SEM relocacoes. Todos os 17 compartilham 0x756880.
+O PS2Recomp NAO suporta overlays: precisa de recompilacao por overlay (prefixo de nome) e
+despacho no runtime conforme o overlay residente.
+
+## Tempo de build (MSVC, sem LTO, 16 jobs, 20 threads)
+- Build completo ~38 min; 453 min de CPU somados. Mediana 3.2 s por unity, cauda ate 9 min.
+- Isolar arquivos >256 KB com /O1 nao mudou o total (38.5 min). O custo e o volume.
+- Qualquer mudanca no conjunto de funcoes muda ps2_recompiled_functions.h (8 MB, no PCH)
+  -> rebuild completo.
+
+## Suporte a overlays (implementado)
+- O jogo carrega o ARQUIVO OLF INTEIRO (header incluido) em 0x756880; o codigo comeca em 0x7568C0.
+  (Conferido: 964/1649 alvos de JAL internos caem em prologos com essa base, 101/1642 sem.)
+- tools/olf_to_elf.py: OLF -> mini-ELF (header+text RX, data RW, bss) + .symtab com sementes
+  (apos jr ra, prologos apos padding, ponteiros do data, alvos de JAL do ELF principal) +
+  <NOME>.json com assinatura unica de 32 bytes por overlay.
+- tools/ghidra_overlays.bat: Ghidra em cada mini-ELF -> recomp/overlays/<NOME>/{config.toml,functions.csv}.
+- tools/stage_overlays.py: ps2_recomp por overlay, envolve em `namespace ovl_<NOME>`, headers
+  proprios (include/ovl_<NOME>_functions.h), gera src/runner/ovl__registry.cpp.
+- Runtime (patch): gancho `g_ps2OverlayLookup` em hasFunction/lookupFunction. O registry compara
+  as assinaturas com a RAM e usa a tabela do overlay residente.
+- run4: "[overlay] resident: MPEG", GsSetCrt NTSC entrelacado 640x448, frames enviados.
+  Parou em setlocale@0x107DB8 (so chamado pelos overlays, o Ghidra nao criou funcao).
+- tools/gen_extra_entries.py -> tools/ghidra/bully_extra_entries.txt (alvos overlay->ELF e
+  enderecos do ps2_analyzer); BullyFixCodeRanges cria essas funcoes (107 novas).
+
+## Build incremental de verdade
+- tools/stage_output.py troca ps2_recompiled_functions.h/ps2_recompiled_stubs.h (que entram no PCH)
+  por versoes fixas e poe em cada .cpp so as declaracoes que ele usa. Mudar o mapa de funcoes nao
+  muda mais o PCH -> recompila so os arquivos afetados.
+- Editar ps2_runtime.h (ou outro header do PCH) continua recompilando tudo.
+
+## Ordem do pipeline (dev)
+1. tools/ghidra_export.bat (ou ghidra_rerun_export.bat) -> recomp/config.toml + functions.csv
+2. ps2_analyzer game/SLUS_212.69 recomp/analyzer/analyzer.toml; tools/merge_sce_stubs.py
+3. ps2_recomp recomp/config.toml; tools/stage_output.py
+4. tools/olf_to_elf.py game/OLF recomp/overlays/elf game/SLUS_212.69; tools/ghidra_overlays.bat;
+   tools/stage_overlays.py
+5. tools/build_game_nolto.bat; ps2EntryRunner.exe game/SLUS_212.69
+
+## Travamento do Windows durante o build (2026-11-27 ~14:40)
+- 16 cl.exe em prioridade normal + picos de ~1.3 GB por unidade pesada + WSL/Fusion abertos:
+  pagefile chegou a pico de 6 GB e o Windows travou (sem reboot; build continuou).
+- Defender (MsMpEng) escaneia os ~100 mil .cpp gerados e os .obj -> muito I/O.
+- Correcao: build em prioridade BelowNormal e jobs = threads - 4 (tools/build_game_nolto.bat).
+- Para o instalador: mesma politica, jobs limitados tambem por RAM (~1.5 GB por job) e sugerir
+  exclusao do Defender para a pasta de build (o usuario decide; nao fazer sem pedir).
+
+## Video de abertura (2026-11-27 tarde)
+- Assinatura dos overlays precisa estar em CODIGO (o jogo reaproveita header/inicio como variaveis)
+  e o overlay ativo e estado GLOBAL (cada thread do guest roda numa thread do host).
+- IOP: implementado cdvdman #14 sceCdTrayReq (CDSTREAM checa a bandeja).
+- LSN: o EE dava LSNs ficticios (0x100000+) e o IOP montava ISO virtual com outra numeracao ->
+  CDSTREAM lia outro arquivo (dados nao-MPEG). Correcao: usar a ISO REAL nos dois lados
+  (ps2xIOP/include/ps2x/iop/iso9660_image.h; EE registerCdFile e IOP searchFile usam LSN real).
+  ps2EntryRunner.exe <elf> <iso> (ou PS2X_CD_IMAGE). Bonus: o usuario nao precisa extrair a ISO toda.
+- run9: BULN.PSS em lsn=0xec27, feedES comeca com 000001b3, 10 quadros decodificados.
+  Depois a thread principal fica em loop (0x758184: yield via RotateThreadReadyQueue) e o demux para
+  apos 3 blocos de 64 KB: o ring nao e mais reabastecido. Leitura de stream: MPEG func_758980 ->
+  func_154C70(4, ...) (cliente de stream do jogo, RPC para o CDSTREAM.IRX), com retry + delay.
+  Proximo: descobrir por que o CDSTREAM para de entregar setores.
+- Captura de tela: tools/capture_window.ps1 usa PrintWindow (copiar a tela pegou outra janela).
+- Build incremental real: ~15-20 s quando so muda codigo de overlay/runtime fora do PCH.
