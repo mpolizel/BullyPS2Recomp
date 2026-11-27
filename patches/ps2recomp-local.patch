@@ -140,7 +140,7 @@ index b27b099..7687193 100644
  {
  	constexpr usz MEMORY_SIZE = 4_mb;
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index 2ded06e..cbbe3fc 100644
+index 2ded06e..9d7d397 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -83,6 +83,17 @@ EeScheduler::~EeScheduler()
@@ -176,6 +176,36 @@ index 2ded06e..cbbe3fc 100644
      scheduleEvent(m_eeCycle + kVBlankPeriodCycles,
                    std::chrono::steady_clock::now() + kVBlankPeriod,
                    EeEvent{EeEventType::VBlankStart, 0, 0});
+@@ -772,6 +783,12 @@ int EeScheduler::changePriority(int id, int priority, bool interruptSafe, int &o
+ int EeScheduler::rotateReadyQueue(int priority, bool interruptSafe)
+ {
+     assertExecutor();
++    // A RotateThreadReadyQueue syscall costs guest time on real hardware (kernel entry, reschedule,
++    // return). Charging none let busy-yield loops (Bully's movie player: two threads yielding to
++    // each other while a third waits for vblank) spin tens of thousands of times per vblank, each
++    // spin a dispatcher transfer (C++ exception), so guest time crawled at ~17 vblanks/s.
++    static constexpr uint32_t kRotateReadyQueueCycles = 1000u;
++    advanceGuestCycles(kRotateReadyQueueCycles);
+     if (priority == 0)
+     {
+         const GuestThread *self = currentThread();
+@@ -1512,6 +1529,16 @@ EeKernelSnapshot EeScheduler::snapshot() const
+ 
+ void EeScheduler::publishSnapshot()
+ {
++    // The snapshot only feeds the debug panel and tick logs, but it was rebuilt (vectors, sort,
++    // hash maps, allocations) on every scheduler operation, which busy-yielding games call
++    // tens of thousands of times per vblank. Publish at most every 2 ms of host time.
++    {
++        static std::chrono::steady_clock::time_point s_lastPublish{};
++        const auto now = std::chrono::steady_clock::now();
++        if (now - s_lastPublish < std::chrono::milliseconds(2))
++            return;
++        s_lastPublish = now;
++    }
+     EeKernelSnapshot next{};
+     next.sequence = ++m_snapshotSequence;
+     next.eeCycle = m_eeCycle;
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
 index 6eaafc7..cffdd1e 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h

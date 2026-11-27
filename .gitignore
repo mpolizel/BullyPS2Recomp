@@ -28,3 +28,4 @@ recomp/analyzer/output/
 recomp/analyzer/analyzer.log
 # Execucoes locais (logs e capturas)
 runs/
+build_game_profile.log

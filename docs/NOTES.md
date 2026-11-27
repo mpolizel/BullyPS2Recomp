@@ -154,3 +154,16 @@ despacho no runtime conforme o overlay residente.
   divide a altura; ps2_runtime.cpp desenha campo de meia altura com altura dobrada (4:3). run16 ok.
 - LENTIDAO (pendente): vsync em tempo real (~60/s), mas o video serve ~9 quadros/s (contador em
   mpeg+8 via PS2X_WATCH="0x7b26c0/12": +89 a cada 10 s). Proximo: perfilar decode/escalonador.
+
+## Velocidade do video (2026-11-27 noite)
+- PS2X_PERF_LOG mostrou guest_vps ~17 (jogo a ~28% da velocidade). tools/sample_profile.py
+  (amostragem do RIP da thread do jogo + DbgHelp; PDB via tools/build_game_profile.bat, link /DEBUG)
+  mostrou ~35% em unwinding de excecao (o runtime troca de thread do guest lancando
+  EeDispatcherTransfer) e ~15% em EeScheduler::publishSnapshot (vetores/sort/mapas a cada operacao).
+- Causa: o player de video tem 2 threads em loop de RotateThreadReadyQueue cedendo uma para a outra
+  enquanto a terceira espera vblank; o yield nao contava ciclos, entao eram dezenas de milhares de
+  trocas (excecoes) por vblank.
+- Correcao (EeScheduler.cpp): RotateThreadReadyQueue conta 1000 ciclos de EE; publishSnapshot no
+  maximo a cada 2 ms. Resultado: guest_vps 56-58, video ~28-29 qps (de 30), audio ~45k amostras/s.
+- Pendente: o mecanismo de troca por excecao continua caro (~30% do perfil). Trocar por fibra/
+  corrotina tiraria o resto; mudanca grande no runtime.
