@@ -281,6 +281,7 @@ stubs = [
   "sceMpegGetPicture@0x00165288",
   "sceMpegGetPictureRAW8@0x001652D0",
   "sceMpegReset@0x00165328",
+  "sceMpegIsEnd@0x001653A8",
   "sceMpegGetDecodeMode@0x001653E0",
   "sceMpegAddCallback@0x00165400",
   "sceMpegClearRefBuff@0x001655B8",

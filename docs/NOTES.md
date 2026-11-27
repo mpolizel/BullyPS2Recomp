@@ -132,3 +132,25 @@ despacho no runtime conforme o overlay residente.
   Proximo: descobrir por que o CDSTREAM para de entregar setores.
 - Captura de tela: tools/capture_window.ps1 usa PrintWindow (copiar a tela pegou outra janela).
 - Build incremental real: ~15-20 s quando so muda codigo de overlay/runtime fora do PCH.
+
+## Primeira imagem: video de abertura (2026-11-27)
+- O streaming do disco funcionava (PS2X_RPC_LOG: CDSTREAM sid 0x65686577, fn1 = ler 64 KB, fn3 = status).
+  O jogo parava de ler porque o ring de 5x64 KB enchia: o demux nao consumia.
+- sceMpegIsEnd@0x1653A8 (3 instrucoes) nao era reconhecido pelo analyzer -> codigo original da libmpeg
+  lia campo nao preenchido pelo MPEG emulado. Agora em recomp/bully_manual_stubs.txt
+  (merge_sce_stubs.py aceita o arquivo como 3o argumento).
+- Causa principal: thread principal na prioridade 0 (padrao do runtime) cedendo com
+  RotateThreadReadyQueue(1); as threads do video (0x757B30, 0x759DC0, prioridade 1) nunca rodavam.
+  src/bully/bully_overrides.cpp (PS2_REGISTER_GAME_OVERRIDE) chama ps2xSetMainThreadPriority(1)
+  (patch no EeScheduler.cpp, sem header para nao mexer no PCH).
+- run15: logo da Rockstar e intro aparecem (capturas locais em runs/shots/run15_*.png, fora do git). Defeito: video em faixa achatada no alto
+  e duplicado (provavel campo/entrelacado: GsSetCrt interlaced=1 frameMode=1).
+- Diagnostico opcional por env: PS2X_RPC_LOG, PS2X_OVERLAY_TRACE, PS2X_WATCH="[*]addr[+off][/len];...",
+  PS2X_THREADS.
+- Unity build: adicionar arquivo em src/runner desloca os lotes seguintes (2598 unidades recompiladas).
+  Pendente: lotes estaveis (UNITY_BUILD_MODE GROUP por hash do nome).
+- Imagem duplicada CORRIGIDA: o jogo usa 2 buffers 640x224 (FBP 0 e 70) com GsSetCrt interlaced, FFMD=1.
+  Com INT=1 e FFMD=1 o GS le so DH/2 linhas (como o PCSX2): gs_cpu_backend.cpp PresentFromLocalMemory
+  divide a altura; ps2_runtime.cpp desenha campo de meia altura com altura dobrada (4:3). run16 ok.
+- LENTIDAO (pendente): vsync em tempo real (~60/s), mas o video serve ~9 quadros/s (contador em
+  mpeg+8 via PS2X_WATCH="0x7b26c0/12": +89 a cada 10 s). Proximo: perfilar decode/escalonador.

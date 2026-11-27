@@ -102,8 +102,8 @@ def main():
 
     removed = 0
     for name in os.listdir(RUNNER):
-        # ovl_* sao dos overlays (tools/stage_overlays.py), nao do ELF principal
-        if name.endswith(".cpp") and name not in wanted and not name.startswith("ovl_"):
+        # ovl_* (overlays) e bully_* (codigo proprio) vem de tools/stage_overlays.py
+        if name.endswith(".cpp") and name not in wanted and not name.startswith(("ovl_", "bully_")):
             os.remove(os.path.join(RUNNER, name))
             removed += 1
     print(f"staged: {changed} alterados, {unchanged} iguais, {removed} removidos; "

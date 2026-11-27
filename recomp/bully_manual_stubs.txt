@@ -1,0 +1,7 @@
+# Stubs que o ps2_analyzer nao reconhece (funcoes pequenas demais para a assinatura) e que
+# precisam ir para o handler do runtime. Um por linha: nome@0xENDERECO. Lido por tools/merge_sce_stubs.py.
+#
+# sceMpegIsEnd: 3 instrucoes (return *(*(mpeg+0x40))). Rodando o codigo original da libmpeg,
+# le um campo que o MPEG emulado do runtime nao preenche -> "acabou" na hora, a thread de
+# decodificacao do MPEG.OLF sai sem chamar sceMpegGetPicture e a tela fica preta.
+sceMpegIsEnd@0x001653A8

@@ -108,6 +108,9 @@ def registry(overlays):
 #include "ps2_runtime.h"
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
+#include <mutex>
+#include <unordered_set>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
@@ -204,6 +207,15 @@ PS2Runtime::RecompiledFunction lookupOverlay(const uint8_t *rdram, uint32_t addr
         }}
     }}
     const OverlayEntry &e = kOverlays[found];
+    static const bool s_trace = std::getenv("PS2X_OVERLAY_TRACE") != nullptr;
+    if (s_trace)
+    {{
+        static std::mutex s_traceMutex;
+        static std::unordered_set<uint32_t> s_seen;
+        std::lock_guard<std::mutex> lock(s_traceMutex);
+        if (s_seen.insert(address).second)
+            std::cerr << "[overlay:trace] " << e.name << " 0x" << std::hex << address << std::dec << std::endl;
+    }}
     if (address < *e.tableBase)
     {{
         return nullptr;
@@ -234,6 +246,13 @@ def main():
         metas.append((n, json.load(open(os.path.join(OVL, "elf", n + ".json")))))
         print(f"{n}: ok", flush=True)
     write_if_changed(os.path.join(RUNNER, "ovl__registry.cpp"), registry(metas))
+
+    # Codigo proprio do Bully (ajustes de runtime etc.): src/bully/*.cpp -> runner/bully_*.cpp
+    own = os.path.join(ROOT, "src", "bully")
+    for f in sorted(os.listdir(own)) if os.path.isdir(own) else []:
+        if f.endswith(".cpp"):
+            dst = f if f.startswith("bully_") else f"bully_{f}"
+            write_if_changed(os.path.join(RUNNER, dst), open(os.path.join(own, f), encoding="utf-8").read())
 
     removed = 0
     for f in os.listdir(RUNNER):

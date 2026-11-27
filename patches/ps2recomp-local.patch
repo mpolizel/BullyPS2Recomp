@@ -139,6 +139,43 @@ index b27b099..7687193 100644
  namespace GSMem
  {
  	constexpr usz MEMORY_SIZE = 4_mb;
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 2ded06e..cbbe3fc 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -83,6 +83,17 @@ EeScheduler::~EeScheduler()
+     requestStop();
+ }
+ 
++// Initial priority of the guest main thread (0 by default). A game override can raise it
++// before EeScheduler::reset(): e.g. Bully yields with RotateThreadReadyQueue(1) and expects
++// its main thread to share priority 1 with the threads it waits on. Declared where used
++// (no header) so changing it does not touch the precompiled header.
++static int g_ps2xMainThreadPriority = 0;
++void ps2xSetMainThreadPriority(int priority)
++{
++    if (priority >= 0 && priority < 128)
++        g_ps2xMainThreadPriority = priority;
++}
++
+ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+ {
+     m_executorThread = std::this_thread::get_id();
+@@ -143,11 +154,11 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+     // returned by ReferThreadStatus. SetupThread records that metadata.
+     main.stack = 0u;
+     main.gp = getRegU32(&mainContext, 28);
+-    main.initialPriority = 0;
+-    main.currentPriority = 0;
++    main.initialPriority = g_ps2xMainThreadPriority;
++    main.currentPriority = g_ps2xMainThreadPriority;
+     main.status = EeThreadStatus::Ready;
+     m_threads.emplace(main.id, std::move(main));
+-    m_readyQueues[0].push_back(kMainThreadId);
++    m_readyQueues[g_ps2xMainThreadPriority].push_back(kMainThreadId);
+     scheduleEvent(m_eeCycle + kVBlankPeriodCycles,
+                   std::chrono::steady_clock::now() + kVBlankPeriod,
+                   EeEvent{EeEventType::VBlankStart, 0, 0});
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
 index 6eaafc7..cffdd1e 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
@@ -194,8 +231,57 @@ index 6eaafc7..cffdd1e 100644
              return readHostRange(entry.hostPath, offset, dst, byteCount);
          }
  
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
+index 07fcd29..7d149e3 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
+@@ -2,6 +2,10 @@
+ #include "RPC.h"
+ #include "../../ps2_iop_transport.h"
+ 
++#include <cstdlib>
++#include <iomanip>
++#include <sstream>
++
+ namespace ps2_syscalls
+ {
+     namespace
+@@ -20,6 +24,33 @@ namespace ps2_syscalls
+         {
+             event.seq = ++g_sif_rpc_debug_next_seq;
+             g_sif_rpc_debug_history[event.seq % kSifRpcDebugHistoryCount] = event;
++
++            // PS2X_RPC_LOG=1 also writes every RPC event to stderr (the debug panel keeps only a
++            // short history in memory).
++            static const bool s_rpcLog = std::getenv("PS2X_RPC_LOG") != nullptr;
++            if (s_rpcLog)
++            {
++                std::ostringstream os;
++                os << "[rpc] #" << event.seq << ' ' << event.op << std::hex
++                   << " sid=0x" << event.sid << " fn=0x" << event.rpcNum << " mode=0x" << event.mode
++                   << " send=0x" << event.sendBuf << '/' << event.sendSize
++                   << " recv=0x" << event.recvBuf << '/' << event.recvSize
++                   << " flags=0x" << event.flags << std::dec << " result=" << event.result
++                   << " thread=" << event.threadId << " pc=0x" << std::hex << event.pc << std::dec;
++                if (event.sendPreviewSize)
++                {
++                    os << " sendData=";
++                    for (uint32_t i = 0; i < event.sendPreviewSize; ++i)
++                        os << std::hex << std::setw(2) << std::setfill('0') << (int)event.sendPreview[i];
++                }
++                if (event.recvPreviewSize)
++                {
++                    os << " recvData=";
++                    for (uint32_t i = 0; i < event.recvPreviewSize; ++i)
++                        os << std::hex << std::setw(2) << std::setfill('0') << (int)event.recvPreview[i];
++                }
++                std::cerr << os.str() << std::endl;
++            }
+         }
+ 
+         void pushSifRpcDebugEvent(SifRpcDebugEvent event)
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index 010bda4..0d38c3c 100644
+index 010bda4..71cccd9 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -346,7 +346,7 @@ namespace
@@ -265,6 +351,21 @@ index 010bda4..0d38c3c 100644
  {
      if (sampler.clut)
          return sampler.clut[static_cast<u8>(out)];
+@@ -4249,6 +4249,14 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+     uint32_t width1 = 0u, height1 = 0u, width2 = 0u, height2 = 0u;
+     decodeDisplaySize(request.display1, width1, height1);
+     decodeDisplaySize(request.display2, width2, height2);
++    // Interlaced with FFMD=1 (frame mode): each field reads every line of a half-height buffer, so
++    // only DH/2 lines come from the frame buffer (as PCSX2 does). Games that double buffer two
++    // 640x224 buffers stacked in VRAM (Bully: FBP 0 and 70) otherwise show both buffers at once.
++    if (smode2.interlaced && smode2.frameMode)
++    {
++        height1 = std::max<uint32_t>(1u, height1 / 2u);
++        height2 = std::max<uint32_t>(1u, height2 / 2u);
++    }
+     const bool valid1 = pmode.enableCrt1 && hasDisplaySetup(request.display1, displayFrame1);
+     const bool valid2 = pmode.enableCrt2 && hasDisplaySetup(request.display2, displayFrame2);
+     if (!valid1 && !valid2)
 diff --git a/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp b/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
 index ec69e25..94a7355 100644
 --- a/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
@@ -288,13 +389,91 @@ index ec69e25..94a7355 100644
              using Traits = PixelStorageTraits<psm>;
              constexpr Extent2D extent = Traits::PageExtent();
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..38b62d5 100644
+index e60e0ba..b0e62c2 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -1193,10 +1193,17 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
+@@ -30,6 +30,7 @@
+ #include <thread>
+ #include <unordered_map>
+ #include <sstream>
++#include <iomanip>
+ 
+ namespace ps2_stubs
+ {
+@@ -1193,10 +1194,87 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
      return replaceFunction(address, func);
  }
  
++namespace
++{
++    // PS2X_WATCH="[*]addr[+off][/len];..." dumps guest RAM at each run tick ("*" reads a 32-bit
++    // pointer at addr first, then adds off). Debug aid for stalled guest loops.
++    // PS2X_THREADS=1 lists the guest threads (priority, status, wait reason, pc) at each run tick.
++    void dumpGuestThreads(const std::vector<EeThreadSnapshot> &threads)
++    {
++        static const bool s_enabled = std::getenv("PS2X_THREADS") != nullptr;
++        if (!s_enabled)
++            return;
++        for (const EeThreadSnapshot &t : threads)
++        {
++            std::cerr << "[thread] id=" << t.id << " prio=" << t.currentPriority << "/" << t.initialPriority
++                      << " status=" << static_cast<int>(t.status) << " wait=" << static_cast<int>(t.waitReason)
++                      << " waitId=" << t.waitId << std::hex << " entry=0x" << t.entry << " pc=0x" << t.pc
++                      << " ra=0x" << t.ra << std::dec << " depth=" << t.invocationDepth << std::endl;
++        }
++    }
++
++    void dumpGuestWatch(const uint8_t *ram)
++    {
++        static const char *s_watch = std::getenv("PS2X_WATCH");
++        if (s_watch && *s_watch)
++        {
++            std::string spec(s_watch);
++            size_t start = 0;
++            while (start < spec.size())
++            {
++                size_t end = spec.find(';', start);
++                std::string item = spec.substr(start, end == std::string::npos ? std::string::npos : end - start);
++                start = end == std::string::npos ? spec.size() : end + 1;
++                if (item.empty())
++                    continue;
++                const bool deref = item[0] == '*';
++                if (deref)
++                    item.erase(0, 1);
++                uint32_t len = 16u, off = 0u;
++                if (size_t s = item.find('/'); s != std::string::npos)
++                {
++                    len = static_cast<uint32_t>(std::stoul(item.substr(s + 1), nullptr, 0));
++                    item.resize(s);
++                }
++                if (size_t p = item.find('+'); p != std::string::npos)
++                {
++                    off = static_cast<uint32_t>(std::stoul(item.substr(p + 1), nullptr, 0));
++                    item.resize(p);
++                }
++                uint32_t addr = static_cast<uint32_t>(std::stoul(item, nullptr, 0)) & 0x01FFFFFFu;
++                if (deref)
++                {
++                    uint32_t ptr = 0;
++                    std::memcpy(&ptr, ram + addr, 4);
++                    addr = (ptr & 0x01FFFFFFu);
++                }
++                addr = (addr + off) & 0x01FFFFFFu;
++                len = std::min<uint32_t>(len, 256u);
++                std::ostringstream os;
++                os << "[watch] 0x" << std::hex << addr << ':';
++                for (uint32_t i = 0; i + 4 <= len && addr + i + 4 <= PS2_RAM_SIZE; i += 4)
++                {
++                    uint32_t w = 0;
++                    std::memcpy(&w, ram + addr + i, 4);
++                    os << ' ' << std::setw(8) << std::setfill('0') << w;
++                }
++                std::cerr << os.str() << std::endl;
++            }
++        }
++    }
++}
++
 +PS2OverlayLookupFn g_ps2OverlayLookup = nullptr;
 +
  bool PS2Runtime::hasFunction(uint32_t address) const
@@ -310,7 +489,7 @@ index e60e0ba..38b62d5 100644
  }
  
  const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
-@@ -1232,6 +1239,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
+@@ -1232,6 +1310,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
          }
      }
  
@@ -325,6 +504,33 @@ index e60e0ba..38b62d5 100644
      std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
                << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
                << " tableEnd=0x" << g_ps2RecompiledFunctionTableEnd
+@@ -2537,6 +2623,8 @@ void PS2Runtime::run()
+                                                << " vif=" << curVif
+                                                << std::endl);
+ 
++                dumpGuestWatch(m_memory.getRDRAM());
++                dumpGuestThreads(eeSnapshot.threads);
+             }
+         });
+         uint32_t presentWidth = FB_WIDTH;
+@@ -2547,11 +2635,15 @@ void PS2Runtime::run()
+         ClearBackground(BLACK);
+         const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
+         const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
++        // A half-height field (e.g. 640x224 from interlaced FFMD=1 output) fills the same TV
++        // height as a full 448-line frame, so lay it out at double height.
++        const bool halfHeightField = presentWidth >= 512u && presentHeight * 2u <= DEFAULT_DISPLAY_HEIGHT + 32u;
++        const float layoutHeight = halfHeightField ? srcHeight * 2.0f : srcHeight;
+         const float screenWidth = static_cast<float>(GetScreenWidth());
+         const float screenHeight = static_cast<float>(GetScreenHeight());
+-        const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
++        const float scale = std::min(screenWidth / srcWidth, screenHeight / layoutHeight);
+         const float dstWidth = srcWidth * scale;
+-        const float dstHeight = srcHeight * scale;
++        const float dstHeight = layoutHeight * scale;
+         const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
+         const Rectangle dstRect{
+             (screenWidth - dstWidth) * 0.5f,
 diff --git a/ps2xRuntime/src/main.cpp b/ps2xRuntime/src/main.cpp
 index 563bcbd..c71f3b1 100644
 --- a/ps2xRuntime/src/main.cpp

@@ -6,7 +6,7 @@ nome o Ghidra conhece (syscalls). O ps2_analyzer traz um banco de assinaturas da
 sceSifInitRpc@0x00117B28, que sem o stub fica em loop esperando o IOP.
 
   ps2_analyzer game/SLUS_212.69 recomp/analyzer/analyzer.toml
-  python tools/merge_sce_stubs.py recomp/config.toml recomp/analyzer/analyzer.toml
+  python tools/merge_sce_stubs.py recomp/config.toml recomp/analyzer/analyzer.toml [recomp/bully_manual_stubs.txt]
 
 So a lista `stubs` e juntada (por endereco; o nome do analyzer vence). Os [patches] do
 analyzer (nop em "possivel codigo automodificavel") NAO sao copiados.
@@ -34,6 +34,11 @@ def main():
     cfg = open(cfg_path, encoding="utf-8").read()
     m, ghidra = read_stubs(cfg)
     _, analyzer = read_stubs(open(analyzer_path, encoding="utf-8").read())
+    if len(sys.argv) > 3:  # stubs manuais (funcoes que o analyzer nao reconhece)
+        for line in open(sys.argv[3], encoding="utf-8"):
+            line = line.split("#", 1)[0].strip()
+            if line:
+                analyzer.append(line)
 
     merged = {key(s): s for s in ghidra}
     added = sum(1 for s in analyzer if key(s) not in merged)
