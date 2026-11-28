@@ -187,3 +187,57 @@ despacho no runtime conforme o overlay residente.
   thread), PS2X_FIO_LOG, PS2X_WATCH_MEMCPY, log hex do caminho no sceCdSearchFile.
 - run45: tela de carregamento do Bully (Jimmy) com indicador animado; carrega SCRIPTS.IMG, IDE.IMG,
   TXDs, playlists de audio. Audio: captura (PS2X_AUDIO_CAPTURE) totalmente muda -> investigar.
+
+## Audio (2026-11-28) - em andamento, NAO resolvido
+- Stubs sceSdRemote/sceSdRemoteInit/sceSdTransToIOP so anotavam estado (silencio). Agora rodam o codigo
+  original (recomp/bully_no_stubs.txt, merge_sce_stubs.py 4o argumento) -> RPC ao SDRDRV.IRX no IOP
+  emulado -> SPU2 emulado. Audio do video: PCM 48 kHz estereo, interleave 512 (SShd tipo 1), ADMA core0,
+  buffer IOP 0x95D80-0x9BD80 (2 metades de 0x3000).
+- Causas de ruido achadas: (1) callbacks de stream assincronos ignoravam o retorno 0 (buffer cheio) e
+  pacotes de tamanho impar eram perdidos -> desalinhamento L/R; fila ordenada com retentativa e staging.
+  (2) sub-cabecalho de 4 bytes (FF A0 00 00) do private stream 1 era entregue. (3) cada pacote ia como
+  PCM e ADPCM (callback do jogo registrado para os dois tipos -> copia dupla).
+- Tempo: SPU2 segue o tempo do EE (eeTimeCycles no iop_emulator); cada sceSifCallRpc cobra 10000 ciclos
+  de EE; o laco ocioso do IOP nao acorda mais num bloco do SPU2 no passado (dava 1 ciclo por iteracao).
+  Com isso: 60 vblanks/s e audio limpo nos primeiros ~33 s.
+- PROBLEMA ATUAL: com a contrapressao do demux pela fila de audio, o video trava (~40 s / 156 quadros);
+  sem ela a fila cresce e descarta. Ritmo entre o demux HLE do runtime e o consumo de audio do jogo
+  ainda nao bate.
+- Experimento descartado: tirar stubs sceMpeg*/sceIpu* e rodar a libmpeg original sobre o IPU emulado
+  (modelo PCSX2) -> video trava e repete o inicio com imagem/som corrompidos; IPU do runtime imaturo.
+- Ferramentas: PS2X_SPU2_LOG (key-on, DMA, resumo por segundo com amostras do ADMA e volumes),
+  PS2X_SPU2_DUMP=<addr IOP>, runs/audio_referencia_pss.wav (audio do PSS remontado offline = referencia).
+- ATUALIZACAO: callbacks de stream de audio agora SINCRONOS (EeScheduler::invokeCurrent na thread que
+  chamou o demux, encadeados pelo onComplete; recusa = tenta de novo no proximo demux), pacotes
+  consecutivos juntados (ate 12 KB), um so tipo por pacote (PCM, nao PCM+ADPCM), sem contrapressao
+  pela fila (o jogo so drena audio depois que o video comeca). Tempo IOP: trabalho de RPC e
+  "pre-pago" (descontado do proximo runEeCycles) e o SPU2 segue o relogio do IOP (prender ao tempo
+  do EE travava esperas ativas do IOP: 2 vblanks/s). run68: video inteiro a 60 vblanks/s, audio limpo.
+  Pendente: queda de velocidade depois do video (ate ~4 vblanks/s) e a fila de audio cresce (~26 aceitos/s).
+
+## Movie audio: in order (run71)
+
+- Diagnosis (`PS2X_SPU2_ADMA_TRACE=1`): the game writes each 1 KB block of the IOP ring (0x95D80, 24 blocks) right
+  after the SPU2 plays it, correct. But its EE ring (48 KB) emptied for 0.3-0.4 s at a time: only ~40% of the ring
+  cycles got new data and the SPU2 replayed stale blocks (stutter, "echo", audio stuck across scene changes).
+- Cause: a refused audio packet (game buffer full) was only retried on the next demux call; the demux was also not
+  bounded by audio, so the queue grew past 4096 packets and dropped the oldest (skips).
+- Fix (MPEG.cpp / SIF.cpp): `mpegAudioKick` after every `sceSifSetDma` retries the queue as an async invocation;
+  backpressure demux at > 256 pending audio packets; backpressured demux calls still pump the queue.
+- Check: `tools/pss_audio_ref.py` (PSS -> reference WAV) and `tools/audio_xcorr.py` (envelope cross-correlation):
+  before, 3/13 windows matched with offsets jumping +-100 s; after, 46/48 1-s windows matched at a constant +0.06-0.10 s.
+- Diagnostics: `PS2X_AUDIOCB_TRACE=1` logs each audio callback (len, merged packets, result).
+- Retries are many (~9k refused/s while the ring is full); not a speed problem in run71, but a candidate to trim.
+
+## Movie audio: harsh / "blown-out" highs (run73)
+
+- Levels matched the original (same peaks and RMS, no clipping); the capture had a jump every 256 samples
+  (8.5x the average step) = a click at 187 Hz.
+- `PS2X_SPU2_ADMA_DUMP=<file>` (raw core 0 AutoDMA blocks) vs the PSS audio stream: blocks drifted 4 bytes per
+  callback against the 1 KB L/R interleave, so each block mixed the end of one channel with the other.
+- Cause: the game's PCM callback skips the 4-byte private-stream sub-header (FF A0 00 00) itself; we had already
+  stripped it, so every call lost 4 bytes of PCM. Fix: each merged callback gets one sub-header followed by the
+  packets' data (`subHeaderBytes` in the event; pumpAudioQueue).
+- After: 3191/3194 sampled blocks identical to the PSS byte for byte (the 3 others are after the movie end);
+  click ratio 1.06 (reference 1.06).
+- Note: `runs/audio_referencia_pss.wav` / older reference WAVs were not trustworthy; `tools/pss_audio_ref.py` output is.

@@ -1,0 +1,8 @@
+# Funcoes que o ps2_analyzer liga a handlers do runtime, mas que no Bully devem rodar o codigo
+# original da biblioteca. Um nome por linha (com ou sem @0xENDERECO). Lido por tools/merge_sce_stubs.py.
+#
+# libsdr (som): os stubs do runtime so anotam o estado; o codigo original faz RPC para o
+# SDRDRV.IRX que roda no IOP emulado, que programa o SPU2 emulado e gera o audio de verdade.
+sceSdRemoteInit
+sceSdTransToIOP
+sceSdRemote
