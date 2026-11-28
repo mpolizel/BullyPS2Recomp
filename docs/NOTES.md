@@ -167,3 +167,23 @@ despacho no runtime conforme o overlay residente.
   maximo a cada 2 ms. Resultado: guest_vps 56-58, video ~28-29 qps (de 30), audio ~45k amostras/s.
 - Pendente: o mecanismo de troca por excecao continua caro (~30% do perfil). Trocar por fibra/
   corrotina tiraria o resto; mudanca grande no runtime.
+
+## Saida do video e tela de carregamento (2026-11-28)
+- sceMpegIsEnd: tambem encerra por sequence_end + fila vazia + apresentacao concluida por 0,5 s
+  (o Bully le o PSS pelo CDSTREAM e nunca dispara o EOF do stream de CD do runtime).
+- SetupThread(stack=-1): a exclusao da area de pilhas de callback cobria [RAM-size, RAM), mas a pilha
+  real fica em [sp-size, sp) -> callbacks nasciam em cima da pilha principal (ra do player sobrescrito).
+- BullyFixCodeRanges: regioes de dados viram blocos nao executaveis; gen_extra_entries.py inclui
+  ponteiros de dados para codigo fora de funcoes (868 funcoes novas, ex. thunk 0x100310).
+- Unity build estavel: UNITY_BUILD_MODE GROUP por endereco (blocos de 2 KB, por overlay).
+- CAUSA RAIZ da corrupcao (prefixo de caminho 0x730050, TRAC.OLF com lixo, memset de 32 MB):
+  o heap do runtime (onde caem os malloc da newlib, que sao stubs) era limitado a 0x1F00000 para
+  reservar 1 MB as pilhas de callback. O Bully faz malloc(13,5 MB) + malloc(11,6 MB) contando com
+  memoria ate 0x1FF8000 (valor fixo no codigo): o 2o malloc voltava NULL, o heap 2 ficava com base 0
+  e a arena de 6,7 MB do video caia sobre codigo/dados (0x13F740).
+  Correcao: limite do heap 0x1FF8000 (kGuestHeapHardLimit, SetupHeap/EndOfHeap) e a area propria do
+  runtime (pilhas e dados de callback) em 0x80000-0xF0000 (area do kernel do EE, emulado no host).
+- Ferramentas: tools/watch_write.py (watchpoint de hardware com pilha do host; arma na criacao de
+  thread), PS2X_FIO_LOG, PS2X_WATCH_MEMCPY, log hex do caminho no sceCdSearchFile.
+- run45: tela de carregamento do Bully (Jimmy) com indicador animado; carrega SCRIPTS.IMG, IDE.IMG,
+  TXDs, playlists de audio. Audio: captura (PS2X_AUDIO_CAPTURE) totalmente muda -> investigar.

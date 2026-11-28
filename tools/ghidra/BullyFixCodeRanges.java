@@ -70,6 +70,15 @@ public class BullyFixCodeRanges extends GhidraScript {
             clearListing(addr(r[0]), addr(r[1] - 1));
         }
 
+        // O ELF tem um unico PT_LOAD RWX, entao o Ghidra marca tudo como executavel. Divide o bloco
+        // e marca as regioes de dados como nao executaveis: descreve o binario de verdade e faz o
+        // ExportPS2Functions coletar os ponteiros de funcao guardados em dados (vtables, tabelas de
+        // callbacks; ex.: o thunk em 0x00100310, so alcancado por ponteiro), que ele so procura em
+        // blocos nao executaveis.
+        for (long[] r : DATA_RANGES) {
+            markNonExecutable(r[0], r[1]);
+        }
+
         println(String.format("BullyFixCodeRanges: removed %d functions, trimmed %d, cleared %d bytes",
             toRemove.size(), trimmed, data.getNumAddresses()));
 
@@ -125,6 +134,25 @@ public class BullyFixCodeRanges extends GhidraScript {
         }
         println(String.format("BullyFixCodeRanges: extra entries %d existentes, %d criadas (%d cortando outra funcao), %d falhas",
             existing, created, split, failed));
+    }
+
+    private void markNonExecutable(long lo, long hi) throws Exception {
+        ghidra.program.model.mem.Memory mem = currentProgram.getMemory();
+        ghidra.program.model.mem.MemoryBlock b = mem.getBlock(addr(lo));
+        if (b == null) {
+            return;
+        }
+        if (b.getStart().getOffset() < lo) {
+            mem.split(b, addr(lo));
+            b = mem.getBlock(addr(lo));
+        }
+        if (b.getEnd().getOffset() >= hi) {
+            mem.split(b, addr(hi));
+            b = mem.getBlock(addr(lo));
+        }
+        b.setExecute(false);
+        println(String.format("BullyFixCodeRanges: bloco %s %08X-%08X nao executavel",
+            b.getName(), b.getStart().getOffset(), b.getEnd().getOffset()));
     }
 
     private static final long ISLAND_START = 0x005CA700L;

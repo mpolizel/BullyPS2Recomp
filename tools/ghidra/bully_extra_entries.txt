@@ -3,6 +3,8 @@
 0x00100260 overlay CLMR.OLF
 0x00100280 overlay DBLL.OLF
 0x00100290 overlay MPEG.OLF
+0x00100300 data-pointer
+0x00100310 data-pointer
 0x00100340 overlay MPEG.OLF
 0x001014C0 __ieee754_acosf
 0x001018D0 __ieee754_asinf
@@ -94,6 +96,7 @@
 0x0010BB18 strchr
 0x0010BCA8 strcmp
 0x0010BE08 strcpy
+0x0010C3F4 data-pointer
 0x0010C400 strlen
 0x0010C680 strncat
 0x0010C830 strncmp
@@ -568,7 +571,9 @@
 0x001639A0 _pictureHeader
 0x00163AE8 _sequenceExtension
 0x00163C28 _quantMatrixExtension
+0x00163D10 data-pointer
 0x00163D30 _pictureCodingExtension
+0x00163F18 data-pointer
 0x00163F38 _extensionAndUserData
 0x00164108 _waitIpuIdle
 0x00164148 _sceMpegNextHeader
@@ -624,10 +629,16 @@
 0x0016A620 overlay JPEG.OLF
 0x0016A630 _d_ulltod
 0x0016A680 _f_ulltof
+0x00171350 data-pointer
+0x00171370 data-pointer
+0x00171390 data-pointer
+0x001713B0 data-pointer
 0x00171820 __dt__Q23std8bad_castFv
 0x00171880 __dt__Q23std9exceptionFv
 0x001741F0 overlay DBLL.OLF
 0x00174230 overlay DBLL.OLF
+0x00174520 data-pointer
+0x00174530 data-pointer
 0x00175290 overlay DBLL.OLF
 0x00175350 overlay DBLL.OLF
 0x00175C80 overlay DBLL.OLF
@@ -637,13 +648,17 @@
 0x0017A250 __dt__Q23std8bad_castFv
 0x0017A2B0 __dt__Q23std8bad_castFv
 0x0017A310 __dt__Q23std9exceptionFv
+0x0017A880 data-pointer
 0x0017AC50 __dt__Q23std8bad_castFv
 0x0017AD00 __dt__Q23std9exceptionFv
+0x0017C1A0 data-pointer
 0x0017C290 __dt__Q23std9exceptionFv
 0x0017C640 overlay MGRA.OLF
 0x0017C8F0 overlay MGRA.OLF
 0x0017D4A0 overlay MGRA.OLF
+0x0017DE50 data-pointer
 0x0017E660 overlay MGRA.OLF
+0x0017E6B0 data-pointer
 0x0017EE10 overlay DBLL.OLF
 0x0017EE20 overlay DBLL.OLF
 0x001808A0 overlay DBLL.OLF
@@ -657,28 +672,51 @@
 0x00185C20 overlay MGAR.OLF
 0x001860C0 overlay DBLL.OLF
 0x00186240 overlay DBLL.OLF
+0x00186830 data-pointer
 0x00186E30 overlay CLMR.OLF
 0x001876D0 overlay DBLL.OLF
 0x00188580 overlay MGRA.OLF
+0x00188880 data-pointer
+0x00188AC0 data-pointer
 0x001898D0 overlay DBLL.OLF
 0x00189930 overlay DBLL.OLF
 0x0018BD90 overlay DBLL.OLF
 0x0018BE10 overlay DBLL.OLF
 0x0018C120 overlay DBLL.OLF
 0x0018C240 overlay DBLL.OLF
+0x00195690 data-pointer
 0x00197F30 overlay DBLL.OLF
 0x001999B0 overlay CLMR.OLF
 0x0019BE30 __dt__Q23std9exceptionFv
+0x0019CE40 data-pointer
+0x001A6C30 data-pointer
+0x001A6ED0 data-pointer
 0x001A9B70 overlay MGRA.OLF
 0x001A9C10 overlay MGRA.OLF
+0x001AB480 data-pointer
+0x001AC350 data-pointer
+0x001B98F0 data-pointer
+0x001BD640 data-pointer
+0x001C0090 data-pointer
+0x001C0BF0 data-pointer
+0x001C4760 data-pointer
+0x001CDE00 data-pointer
+0x001CDEA0 data-pointer
+0x001CDEB0 data-pointer
+0x001CDEC0 data-pointer
+0x001CDED0 data-pointer
+0x001CF310 data-pointer
 0x001D18E0 overlay MGLM.OLF
 0x001D2600 overlay CLMR.OLF
 0x001D2710 overlay CLMR.OLF
 0x001D32C0 __dt__Q23std9exceptionFv
+0x001D3340 data-pointer
+0x001D3350 data-pointer
 0x001D36E0 overlay DBLL.OLF
 0x001D47F0 overlay MGDA.OLF
 0x001D5320 overlay CLMR.OLF
 0x001D6200 overlay DBLL.OLF
+0x001D6EA0 data-pointer
 0x001EB1D0 overlay CLMR.OLF
 0x001F2390 overlay DBLL.OLF
 0x001F2480 overlay DBLL.OLF
@@ -691,9 +729,13 @@
 0x001F8DA0 __dt__Q23std8bad_castFv
 0x001FCD90 __dt__Q23std8bad_castFv
 0x001FDE70 __dt__Q23std8bad_castFv
+0x00200000 data-pointer
+0x00200020 data-pointer
+0x00201410 data-pointer
 0x00202670 overlay MGLM.OLF
 0x00202740 overlay MGLM.OLF
 0x00202790 overlay MGRA.OLF
+0x00207CD0 data-pointer
 0x00207D70 __dt__Q23std8bad_castFv
 0x0020E6A0 overlay CLMR.OLF
 0x002101C0 overlay DBLL.OLF
@@ -707,6 +749,7 @@
 0x0021DA48 overlay CLMR.OLF
 0x0021DAF8 overlay CLMR.OLF
 0x0021E918 overlay MGRA.OLF
+0x002210AC data-pointer
 0x002233A8 overlay CLMR.OLF
 0x002233C8 overlay CLMR.OLF
 0x00223680 overlay DBLL.OLF
@@ -729,6 +772,15 @@
 0x0022C0B0 overlay CLMR.OLF
 0x00234690 overlay CLMR.OLF
 0x002356C8 overlay CLMR.OLF
+0x0023AE20 data-pointer
+0x00240C98 data-pointer
+0x00240E60 data-pointer
+0x00240F50 data-pointer
+0x00246F78 data-pointer
+0x00248F88 data-pointer
+0x00249080 data-pointer
+0x0024A8E0 data-pointer
+0x0024B800 data-pointer
 0x0024F120 overlay MGRA.OLF
 0x0024F3F8 overlay MGRA.OLF
 0x0024F660 overlay MGDA.OLF
@@ -769,6 +821,12 @@
 0x0026A000 overlay CLMR.OLF
 0x0026A0B8 overlay CLMR.OLF
 0x0026A138 overlay CLMR.OLF
+0x0027D040 data-pointer
+0x0027F438 data-pointer
+0x002804F8 data-pointer
+0x002812B0 data-pointer
+0x00286E70 data-pointer
+0x002883C0 data-pointer
 0x00288470 __dt__Q23std9exceptionFv
 0x00288750 overlay MGKU.OLF
 0x00288800 overlay MGCH.OLF
@@ -779,20 +837,44 @@
 0x00288A60 overlay MGAR.OLF
 0x00288B60 overlay MPEG.OLF
 0x00288C60 __dt__Q23std9exceptionFv
+0x00288E20 data-pointer
+0x00288ED0 data-pointer
 0x0028E210 overlay MGRA.OLF
 0x0028E600 overlay DBLL.OLF
+0x00290C60 data-pointer
+0x00293328 data-pointer
 0x00295060 overlay CLMR.OLF
 0x002950A0 overlay CLMR.OLF
+0x002967E0 data-pointer
+0x00296800 data-pointer
 0x00296BF0 __dt__Q23std9exceptionFv
+0x00296C60 data-pointer
+0x00296C70 data-pointer
 0x00296EC0 overlay CLMR.OLF
 0x00297110 __dt__Q23std9exceptionFv
+0x00297EE0 data-pointer
 0x00299430 __dt__Q23std9exceptionFv
+0x002994A0 data-pointer
+0x0029E310 data-pointer
 0x0029F890 overlay MGLM.OLF
 0x0029F8D0 overlay DBLL.OLF
 0x0029FAB0 overlay DBLL.OLF
 0x002A2FA0 __dt__Q23std8bad_castFv
 0x002A3140 __dt__Q23std8bad_castFv
+0x002A31A0 data-pointer
+0x002A31B0 data-pointer
+0x002A3230 data-pointer
+0x002A3280 data-pointer
+0x002A34B0 data-pointer
+0x002A34C0 data-pointer
+0x002A3540 data-pointer
+0x002A37D0 data-pointer
+0x002A37E0 data-pointer
+0x002A39A0 data-pointer
+0x002A4680 data-pointer
+0x002A4690 data-pointer
 0x002A8280 __dt__Q23std8bad_castFv
+0x002A9E40 data-pointer
 0x002AAC70 overlay MGDU.OLF
 0x002AACD0 __dt__Q23std9exceptionFv
 0x002AB3E0 overlay MGLM.OLF
@@ -801,10 +883,14 @@
 0x002AC270 overlay MGLM.OLF
 0x002AC5C0 overlay MGLM.OLF
 0x002AC710 overlay MGRA.OLF
+0x002AC920 data-pointer
+0x002AC930 data-pointer
 0x002AC940 overlay MGLM.OLF
 0x002AC9A0 overlay MGLM.OLF
 0x002AD230 __dt__Q23std9exceptionFv
 0x002AEC90 __dt__Q23std8bad_castFv
+0x002AF160 data-pointer
+0x002C36F0 data-pointer
 0x002C4160 overlay CLMR.OLF
 0x002C4370 overlay MGAG.OLF
 0x002C4380 overlay CLMR.OLF
@@ -821,15 +907,56 @@
 0x002C7A70 overlay MGAG.OLF
 0x002C83E0 overlay MGAG.OLF
 0x002C8460 overlay MGAG.OLF
+0x002CA500 data-pointer
+0x002CAAB0 data-pointer
+0x002CABD0 data-pointer
+0x002E43C0 data-pointer
 0x002E5910 overlay CLMR.OLF
+0x002ED430 data-pointer
+0x002ED540 data-pointer
 0x002ED7C0 overlay DBLL.OLF
+0x002ED880 data-pointer
+0x002EE420 data-pointer
 0x002EEB50 overlay DBLL.OLF
+0x002EFD70 data-pointer
+0x002EFD80 data-pointer
+0x002EFD90 data-pointer
 0x002F3A30 __dt__Q23std8bad_castFv
 0x002F7B80 __dt__Q23std9exceptionFv
+0x0030A7B0 data-pointer
+0x00311490 data-pointer
+0x003114A0 data-pointer
 0x00313B00 overlay MGAG.OLF
 0x00314C80 overlay MGRA.OLF
 0x00317F60 overlay MGRA.OLF
+0x003180B0 data-pointer
+0x00318170 data-pointer
+0x00318430 data-pointer
+0x00318440 data-pointer
+0x00318680 data-pointer
+0x00319970 data-pointer
+0x00319D70 data-pointer
+0x0031A060 data-pointer
+0x0031AC90 data-pointer
+0x0031ACA0 data-pointer
 0x0031AD00 __dt__Q23std9exceptionFv
+0x0031AD70 data-pointer
+0x0031AE20 data-pointer
+0x0031AEA0 data-pointer
+0x0031AFB0 data-pointer
+0x0031B0C0 data-pointer
+0x0031B450 data-pointer
+0x0031B630 data-pointer
+0x0031B710 data-pointer
+0x0031B790 data-pointer
+0x0031B810 data-pointer
+0x0031B950 data-pointer
+0x0031BA80 data-pointer
+0x0031BB00 data-pointer
+0x0031BC30 data-pointer
+0x0031BCB0 data-pointer
+0x0031BD60 data-pointer
+0x0031BE80 data-pointer
 0x0031CEF0 overlay MGRA.OLF
 0x0031E510 overlay DBLL.OLF
 0x0031E7A0 overlay DBLL.OLF
@@ -852,11 +979,33 @@
 0x0033A110 overlay DBLL.OLF
 0x0033A6E0 overlay DBLL.OLF
 0x0033A740 overlay DBLL.OLF
+0x0033A790 data-pointer
+0x0033AC10 data-pointer
+0x0033B400 data-pointer
+0x0033B590 data-pointer
+0x0033C170 data-pointer
+0x0033C420 data-pointer
 0x0033C850 overlay DBLL.OLF
 0x0033CE50 overlay DBLL.OLF
 0x0033D0C0 __dt__Q23std9exceptionFv
 0x0033D470 overlay DBLL.OLF
 0x0033D4A0 overlay DBLL.OLF
+0x0033DCD0 data-pointer
+0x0033DD80 data-pointer
+0x0033DE40 data-pointer
+0x0033DEF0 data-pointer
+0x0033E6B0 data-pointer
+0x003433A0 data-pointer
+0x00343500 data-pointer
+0x00343504 data-pointer
+0x00343630 data-pointer
+0x00343750 data-pointer
+0x00343780 data-pointer
+0x00343800 data-pointer
+0x003438E0 data-pointer
+0x00343A00 data-pointer
+0x00343B80 data-pointer
+0x00343CA0 data-pointer
 0x00343DF0 overlay DBLL.OLF
 0x00343E00 overlay DBLL.OLF
 0x00343E30 overlay DBLL.OLF
@@ -871,30 +1020,171 @@
 0x00343FE0 overlay DBLL.OLF
 0x00343FF0 overlay DBLL.OLF
 0x00344180 __dt__Q23std9exceptionFv
+0x003444A0 data-pointer
+0x00344570 data-pointer
+0x00344890 data-pointer
+0x003449F0 data-pointer
+0x00344AE0 data-pointer
+0x00344C10 data-pointer
+0x00344C30 data-pointer
+0x00345580 data-pointer
+0x00345680 data-pointer
+0x00345800 data-pointer
+0x00345830 data-pointer
+0x00345DA0 data-pointer
+0x003463A0 data-pointer
+0x003463B0 data-pointer
+0x003463C0 data-pointer
+0x00346510 data-pointer
 0x00346520 __dt__Q23std9exceptionFv
 0x00347740 __dt__Q23std9exceptionFv
 0x003478B0 __dt__Q23std9exceptionFv
+0x00347A50 data-pointer
+0x00347A70 data-pointer
+0x00347AA0 data-pointer
+0x00347AD0 data-pointer
+0x00347F20 data-pointer
+0x00347F30 data-pointer
+0x00348290 data-pointer
+0x003489C0 data-pointer
+0x003489D0 data-pointer
+0x00348AA0 data-pointer
+0x00348AB0 data-pointer
+0x00348B90 data-pointer
+0x00349020 data-pointer
+0x00349080 data-pointer
+0x003490B0 data-pointer
+0x003490C0 data-pointer
+0x003490F0 data-pointer
+0x00349100 data-pointer
+0x00349110 data-pointer
+0x00349120 data-pointer
+0x00349130 data-pointer
+0x00349140 data-pointer
+0x00349150 data-pointer
+0x00349160 data-pointer
+0x00349170 data-pointer
+0x00349180 data-pointer
+0x003491C0 data-pointer
+0x003491E0 data-pointer
+0x00349250 data-pointer
+0x003493D0 data-pointer
+0x00349410 data-pointer
+0x00349460 data-pointer
+0x00349560 data-pointer
+0x00349590 data-pointer
+0x003495C0 data-pointer
+0x003496B0 data-pointer
+0x003496E0 data-pointer
+0x00349710 data-pointer
+0x00349720 data-pointer
+0x00349730 data-pointer
+0x003497F0 data-pointer
+0x00349800 data-pointer
+0x00349810 data-pointer
+0x00349AE0 data-pointer
+0x00349AF0 data-pointer
+0x00349B20 data-pointer
+0x00349B30 data-pointer
+0x00349C40 data-pointer
+0x00349C50 data-pointer
 0x00349D80 __dt__Q23std9exceptionFv
 0x00349F90 __dt__Q23std9exceptionFv
+0x0034A470 data-pointer
+0x0034A490 data-pointer
+0x0034A850 data-pointer
+0x0034A860 data-pointer
+0x0034A930 data-pointer
+0x0034A950 data-pointer
+0x0034A960 data-pointer
+0x0034AAC0 data-pointer
+0x0034AB50 data-pointer
+0x0034ABD0 data-pointer
 0x0034AF60 __dt__Q23std9exceptionFv
 0x0034B320 __dt__Q23std9exceptionFv
 0x0034B550 __dt__Q23std9exceptionFv
+0x0034B5A0 data-pointer
 0x0034B610 __dt__Q23std9exceptionFv
 0x0034B6B0 __dt__Q23std9exceptionFv
 0x0034B810 __dt__Q23std9exceptionFv
 0x0034B8A0 __dt__Q23std9exceptionFv
+0x0034BD50 data-pointer
+0x0034BE60 data-pointer
+0x0034C120 data-pointer
+0x0034C130 data-pointer
+0x0034C4F0 data-pointer
+0x0034C5B0 data-pointer
+0x0034C5C0 data-pointer
+0x0034C970 data-pointer
 0x0034D130 __dt__Q23std9exceptionFv
+0x0034DEB0 data-pointer
+0x0034DEE0 data-pointer
+0x0034DF10 data-pointer
+0x0034DF30 data-pointer
+0x0034DF50 data-pointer
+0x0034DF80 data-pointer
 0x0034EF60 __dt__Q23std9exceptionFv
+0x0034F450 data-pointer
+0x0034F560 data-pointer
+0x0034F570 data-pointer
+0x0034F710 data-pointer
+0x0034FA30 data-pointer
 0x0034FCF0 __dt__Q23std9exceptionFv
 0x0034FEC0 __dt__Q23std9exceptionFv
+0x003501A0 data-pointer
+0x003501E0 data-pointer
+0x00350210 data-pointer
+0x00350840 data-pointer
+0x00350860 data-pointer
+0x00350880 data-pointer
+0x003508A0 data-pointer
+0x00350A70 data-pointer
+0x00350AC0 data-pointer
+0x00350AF0 data-pointer
+0x00350B60 data-pointer
+0x00350C30 data-pointer
+0x00350C40 data-pointer
+0x00350C80 data-pointer
+0x00350CC0 data-pointer
+0x00350D00 data-pointer
+0x00350DA0 data-pointer
 0x00350DC0 __dt__Q23std9exceptionFv
 0x003510A0 __dt__Q23std9exceptionFv
 0x00351470 __dt__Q23std9exceptionFv
+0x003514D0 data-pointer
 0x00351500 __dt__Q23std9exceptionFv
 0x003515B0 __dt__Q23std9exceptionFv
+0x00351620 data-pointer
+0x00351640 data-pointer
+0x003516B0 data-pointer
+0x003516C0 data-pointer
 0x00351730 __dt__Q23std9exceptionFv
+0x00351790 data-pointer
+0x003517B0 data-pointer
+0x00351820 data-pointer
 0x00351B60 __dt__Q23std9exceptionFv
+0x00352790 data-pointer
+0x00353130 data-pointer
+0x00353140 data-pointer
 0x00354150 __dt__Q23std9exceptionFv
+0x003541B0 data-pointer
+0x003541D0 data-pointer
+0x00354200 data-pointer
+0x00354220 data-pointer
+0x00354300 data-pointer
+0x00354560 data-pointer
+0x00354590 data-pointer
+0x003545C0 data-pointer
+0x003545F0 data-pointer
+0x00354620 data-pointer
+0x00354650 data-pointer
+0x00354760 data-pointer
+0x003547A0 data-pointer
+0x003547D0 data-pointer
+0x00354B40 data-pointer
+0x00354B50 data-pointer
+0x00354B70 data-pointer
+0x00354BF0 data-pointer
 0x00354F30 __dt__Q23std9exceptionFv
 0x00354F80 __dt__Q23std9exceptionFv
 0x00354FD0 __dt__Q23std9exceptionFv
@@ -974,6 +1264,7 @@
 0x00356830 __dt__Q23std9exceptionFv
 0x003568F0 __dt__Q23std9exceptionFv
 0x00356940 __dt__Q23std9exceptionFv
+0x00356990 data-pointer
 0x00356A40 __dt__Q23std9exceptionFv
 0x00356A90 __dt__Q23std9exceptionFv
 0x00356AE0 __dt__Q23std9exceptionFv
@@ -1042,6 +1333,135 @@
 0x00357FE0 __dt__Q23std9exceptionFv
 0x00358030 __dt__Q23std9exceptionFv
 0x00358080 __dt__Q23std9exceptionFv
+0x00358550 data-pointer
+0x003585B0 data-pointer
+0x003585C0 data-pointer
+0x00358650 data-pointer
+0x003587D0 data-pointer
+0x003588F0 data-pointer
+0x00358950 data-pointer
+0x00358EA0 data-pointer
+0x003590C0 data-pointer
+0x00359800 data-pointer
+0x00359840 data-pointer
+0x003598E0 data-pointer
+0x00359900 data-pointer
+0x00359C30 data-pointer
+0x00359CD0 data-pointer
+0x00359D70 data-pointer
+0x00359E10 data-pointer
+0x0035A430 data-pointer
+0x0035A440 data-pointer
+0x0035A450 data-pointer
+0x0035A4D0 data-pointer
+0x0035A610 data-pointer
+0x0035A700 data-pointer
+0x0035A7C0 data-pointer
+0x0035A880 data-pointer
+0x0035A960 data-pointer
+0x0035A9B0 data-pointer
+0x0035A9C0 data-pointer
+0x0035BB70 data-pointer
+0x0035BB80 data-pointer
+0x0035BD50 data-pointer
+0x0035BD60 data-pointer
+0x0035C4A0 data-pointer
+0x0035C4B0 data-pointer
+0x0035C550 data-pointer
+0x0035C7A0 data-pointer
+0x0035CA50 data-pointer
+0x0035CB70 data-pointer
+0x0035CB80 data-pointer
+0x0035CFF0 data-pointer
+0x0035D000 data-pointer
+0x0035D940 data-pointer
+0x0035D9E0 data-pointer
+0x0035DA00 data-pointer
+0x0035DED0 data-pointer
+0x0035DEE0 data-pointer
+0x0035E6E0 data-pointer
+0x0035E780 data-pointer
+0x0035E7A0 data-pointer
+0x0035EA60 data-pointer
+0x0035EA70 data-pointer
+0x0035ED20 data-pointer
+0x0035ED30 data-pointer
+0x0035ED90 data-pointer
+0x0035EDA0 data-pointer
+0x0035EDB0 data-pointer
+0x0035EDE0 data-pointer
+0x0035EDF0 data-pointer
+0x0035EE00 data-pointer
+0x0035EE30 data-pointer
+0x0035EE40 data-pointer
+0x0035EE90 data-pointer
+0x0035EF80 data-pointer
+0x0035EFE0 data-pointer
+0x0035EFF0 data-pointer
+0x0035F070 data-pointer
+0x0035FAF0 data-pointer
+0x0035FBE0 data-pointer
+0x0035FBF0 data-pointer
+0x0035FC00 data-pointer
+0x0035FC80 data-pointer
+0x0035FC90 data-pointer
+0x0035FDC0 data-pointer
+0x00360070 data-pointer
+0x00360550 data-pointer
+0x00360660 data-pointer
+0x00360670 data-pointer
+0x003606F0 data-pointer
+0x00360700 data-pointer
+0x00360830 data-pointer
+0x00360840 data-pointer
+0x00360910 data-pointer
+0x00360920 data-pointer
+0x00360A70 data-pointer
+0x00360C20 data-pointer
+0x00360C30 data-pointer
+0x00360D10 data-pointer
+0x00360DF0 data-pointer
+0x00360E00 data-pointer
+0x00360F40 data-pointer
+0x00360F50 data-pointer
+0x003610C0 data-pointer
+0x003610D0 data-pointer
+0x003611A0 data-pointer
+0x00361240 data-pointer
+0x00361250 data-pointer
+0x00361260 data-pointer
+0x00361E90 data-pointer
+0x00362BA0 data-pointer
+0x00362BB0 data-pointer
+0x00362E80 data-pointer
+0x00363910 data-pointer
+0x00363920 data-pointer
+0x00363BA0 data-pointer
+0x00363C60 data-pointer
+0x00363ED0 data-pointer
+0x00364A30 data-pointer
+0x00364D80 data-pointer
+0x00364D90 data-pointer
+0x00365020 data-pointer
+0x00365120 data-pointer
+0x00365730 data-pointer
+0x0036A2C0 data-pointer
+0x0036A710 data-pointer
+0x0036AAA0 data-pointer
+0x0036ABB0 data-pointer
+0x0036B1B0 data-pointer
+0x0036BA60 data-pointer
+0x0036BBB0 data-pointer
+0x0036BF10 data-pointer
+0x0036C510 data-pointer
+0x0036C640 data-pointer
+0x0036C6B0 data-pointer
+0x0036F3D0 data-pointer
+0x0036F510 data-pointer
+0x00370290 data-pointer
+0x003708E0 data-pointer
+0x003708F0 data-pointer
+0x00370900 data-pointer
 0x00370920 __dt__Q23std9exceptionFv
 0x00370970 overlay DBLL.OLF
 0x003709B8 __muldi3
@@ -1067,18 +1487,49 @@
 0x00373888 __make_dp
 0x003738B8 dptofp
 0x00373910 dptoul
+0x00374080 data-pointer
 0x00375210 overlay DBLL.OLF
 0x003755F0 overlay CLMR.OLF
 0x00375730 overlay CLMR.OLF
 0x003757D0 overlay CLMR.OLF
 0x00377530 overlay CLMR.OLF
 0x00377840 overlay CLMR.OLF
+0x0037E240 data-pointer
+0x0037E290 data-pointer
+0x0037E670 data-pointer
+0x0037EA50 data-pointer
+0x0037EA60 data-pointer
+0x0037EA70 data-pointer
 0x00382260 overlay DBLL.OLF
 0x003822D0 overlay DBLL.OLF
 0x003840A0 overlay DBLL.OLF
 0x00384130 overlay MGEN.OLF
 0x003841C0 overlay MGAR.OLF
+0x00385520 data-pointer
+0x00386230 data-pointer
+0x003863F0 data-pointer
+0x003866B0 data-pointer
+0x00386860 data-pointer
+0x00386AE0 data-pointer
+0x00386B10 data-pointer
 0x00386B20 __dt__Q23std9exceptionFv
+0x00386C20 data-pointer
+0x00386E70 data-pointer
+0x003870E0 data-pointer
+0x00387370 data-pointer
+0x00387520 data-pointer
+0x00387530 data-pointer
+0x00387540 data-pointer
+0x003875F0 data-pointer
+0x00387A60 data-pointer
+0x00387A90 data-pointer
+0x00387F00 data-pointer
+0x00387F10 data-pointer
+0x00389350 data-pointer
+0x00389360 data-pointer
+0x0038AF30 data-pointer
+0x0038AF40 data-pointer
+0x00395E90 data-pointer
 0x00395EA0 __dt__Q23std8bad_castFv
 0x003966B0 overlay CLMR.OLF
 0x00397060 overlay CLMR.OLF
@@ -1096,14 +1547,245 @@
 0x003996A0 overlay MGBA.OLF
 0x00399B40 overlay MGEN.OLF
 0x00399BC0 overlay MGEN.OLF
+0x0039CAE0 data-pointer
+0x0039CC60 data-pointer
+0x0039D860 data-pointer
+0x0039DF90 data-pointer
+0x0039E650 data-pointer
+0x0039E6E0 data-pointer
 0x0039E700 __dt__Q23std9exceptionFv
+0x0039E8F0 data-pointer
+0x0039E910 data-pointer
 0x0039E920 __dt__Q23std9exceptionFv
+0x0039E990 data-pointer
 0x0039E9C0 __dt__Q23std9exceptionFv
 0x0039ED40 __dt__Q23std9exceptionFv
+0x0039F0C0 data-pointer
+0x0039F170 data-pointer
+0x0039F220 data-pointer
+0x0039F360 data-pointer
+0x0039F410 data-pointer
+0x0039F4C0 data-pointer
+0x0039F570 data-pointer
+0x003A4B80 data-pointer
+0x003A50C0 data-pointer
+0x003A68C0 data-pointer
+0x003A68F0 data-pointer
+0x003A6A00 data-pointer
+0x003A6A80 data-pointer
+0x003A6B00 data-pointer
+0x003A6B40 data-pointer
+0x003A6BA0 data-pointer
+0x003A6BC0 data-pointer
+0x003A6E20 data-pointer
+0x003A6EA0 data-pointer
+0x003A6EB0 data-pointer
+0x003A6F60 data-pointer
+0x003A7250 data-pointer
+0x003A72D0 data-pointer
+0x003A7450 data-pointer
+0x003A7550 data-pointer
+0x003A7740 data-pointer
+0x003A7870 data-pointer
+0x003A7880 data-pointer
+0x003A78C0 data-pointer
+0x003A78D0 data-pointer
+0x003A7920 data-pointer
+0x003A7930 data-pointer
+0x003A7940 data-pointer
+0x003A7970 data-pointer
+0x003A7980 data-pointer
+0x003A7A70 data-pointer
+0x003A7A80 data-pointer
+0x003A7AE0 data-pointer
+0x003A7AF0 data-pointer
+0x003A7C90 data-pointer
+0x003A7D60 data-pointer
+0x003A7D70 data-pointer
+0x003A7D80 data-pointer
+0x003A7DA0 data-pointer
+0x003A7DB0 data-pointer
+0x003A7DC0 data-pointer
+0x003A7DE0 data-pointer
+0x003A7E10 data-pointer
+0x003A7E20 data-pointer
+0x003A7E80 data-pointer
+0x003A7F00 data-pointer
+0x003A8260 data-pointer
+0x003A8330 data-pointer
+0x003A9580 data-pointer
+0x003A96D0 data-pointer
+0x003A9860 data-pointer
+0x003A9B20 data-pointer
+0x003A9E00 data-pointer
+0x003A9E70 data-pointer
+0x003AAAA0 data-pointer
+0x003AAB40 data-pointer
+0x003AB4C0 data-pointer
+0x003AB8B0 data-pointer
+0x003AB910 data-pointer
+0x003ABE70 data-pointer
+0x003ABEF0 data-pointer
+0x003AC300 data-pointer
+0x003AC400 data-pointer
+0x003AC430 data-pointer
+0x003AD840 data-pointer
+0x003ADC40 data-pointer
+0x003ADC70 data-pointer
+0x003ADCC0 data-pointer
+0x003ADF90 data-pointer
+0x003AE560 data-pointer
+0x003AE6B0 data-pointer
+0x003AE6D0 data-pointer
+0x003AE750 data-pointer
+0x003AE7F0 data-pointer
+0x003AEA70 data-pointer
+0x003AEBF0 data-pointer
+0x003AECB0 data-pointer
+0x003AED10 data-pointer
+0x003AEDA0 data-pointer
+0x003AEF10 data-pointer
+0x003AF150 data-pointer
+0x003AF240 data-pointer
+0x003AF250 data-pointer
+0x003AF2E0 data-pointer
+0x003AF400 data-pointer
+0x003AF4E0 data-pointer
+0x003AF770 data-pointer
+0x003AF7A0 data-pointer
+0x003AFC30 data-pointer
+0x003AFCF0 data-pointer
+0x003AFDD0 data-pointer
+0x003B21C0 data-pointer
+0x003B2580 data-pointer
+0x003B28E0 data-pointer
+0x003B2980 data-pointer
+0x003B2C50 data-pointer
+0x003B2CD0 data-pointer
+0x003B4CA0 data-pointer
+0x003B4E60 data-pointer
+0x003B53B0 data-pointer
+0x003B5580 data-pointer
+0x003B57B0 data-pointer
+0x003B59E0 data-pointer
+0x003B6890 data-pointer
+0x003B68A0 data-pointer
+0x003B68B0 data-pointer
+0x003BA030 data-pointer
+0x003BA550 data-pointer
+0x003BA5F0 data-pointer
+0x003BA7C0 data-pointer
+0x003BAAA0 data-pointer
+0x003BAC30 data-pointer
+0x003BAF10 data-pointer
+0x003BB280 data-pointer
+0x003BB520 data-pointer
+0x003BB570 data-pointer
+0x003BB5D0 data-pointer
+0x003BB630 data-pointer
+0x003BB690 data-pointer
+0x003BB880 data-pointer
+0x003BB8A0 data-pointer
+0x003BBBA0 data-pointer
+0x003BBC60 data-pointer
+0x003BC270 data-pointer
+0x003BD240 data-pointer
+0x003BD270 data-pointer
+0x003BD870 data-pointer
+0x003BF490 data-pointer
+0x003BF600 data-pointer
+0x003BF700 data-pointer
+0x003BF790 data-pointer
+0x003BF820 data-pointer
+0x003BF9E0 data-pointer
+0x003BFAC0 data-pointer
+0x003BFAE0 data-pointer
+0x003BFCD0 data-pointer
+0x003C07F0 data-pointer
+0x003C0910 data-pointer
+0x003C0920 data-pointer
+0x003C0940 data-pointer
+0x003C1620 data-pointer
+0x003C18B0 data-pointer
+0x003C18C0 data-pointer
+0x003C1940 data-pointer
+0x003C3130 data-pointer
+0x003C6620 data-pointer
+0x003C67A0 data-pointer
+0x003C6970 data-pointer
+0x003C6980 data-pointer
+0x003C7000 data-pointer
+0x003C71A0 data-pointer
+0x003C71B0 data-pointer
+0x003C7270 data-pointer
+0x003C7280 data-pointer
+0x003C7300 data-pointer
+0x003C7380 data-pointer
+0x003C7390 data-pointer
+0x003C7460 data-pointer
+0x003C75B0 data-pointer
+0x003C76D0 data-pointer
+0x003C7760 data-pointer
+0x003C7890 data-pointer
+0x003C7920 data-pointer
+0x003C7EC0 data-pointer
+0x003C7F50 data-pointer
+0x003C8350 data-pointer
+0x003C87F0 data-pointer
+0x003C8D80 data-pointer
+0x003C8F20 data-pointer
+0x003C8F30 data-pointer
+0x003C9370 data-pointer
+0x003C9380 data-pointer
+0x003C95F0 data-pointer
+0x003C9600 data-pointer
+0x003C9610 data-pointer
+0x003C96C0 data-pointer
+0x003C96D0 data-pointer
+0x003C97D0 data-pointer
+0x003C97E0 data-pointer
+0x003C98A0 data-pointer
+0x003C9A40 data-pointer
+0x003C9BD0 data-pointer
+0x003C9BE0 data-pointer
+0x003CBB90 data-pointer
+0x003CBBA0 data-pointer
+0x003CBBB0 data-pointer
+0x003CBDC0 data-pointer
+0x003CBDD0 data-pointer
+0x003CBFC0 data-pointer
+0x003CBFD0 data-pointer
+0x003CC300 data-pointer
+0x003CC310 data-pointer
+0x003CE7A0 data-pointer
+0x003CEB20 data-pointer
+0x003D1230 data-pointer
+0x003D1530 data-pointer
+0x003D1680 data-pointer
+0x003D1710 data-pointer
+0x003D18F0 data-pointer
+0x003D2320 data-pointer
+0x003D2330 data-pointer
+0x003D2340 data-pointer
+0x003D23F0 data-pointer
+0x003D2400 data-pointer
+0x003D2410 data-pointer
+0x003D2570 data-pointer
+0x003D2580 data-pointer
+0x003D2590 data-pointer
+0x003D4FD0 data-pointer
+0x003D5020 data-pointer
+0x003D5040 data-pointer
+0x003D5070 data-pointer
+0x003D5100 data-pointer
+0x003D5220 data-pointer
 0x003D5340 overlay DBLL.OLF
+0x003D56E0 data-pointer
+0x003D56F0 data-pointer
 0x003D5A70 overlay MGRA.OLF
 0x003D5B10 overlay MGAR.OLF
 0x003D5EA0 overlay MGRA.OLF
+0x003E5510 data-pointer
 0x003E99C0 overlay MPEG.OLF
 0x003EEA80 overlay CLMR.OLF
 0x003F0AF0 overlay CLMR.OLF
@@ -1113,20 +1795,39 @@
 0x003F1F70 overlay MGDU.OLF
 0x003F20D0 overlay MGDU.OLF
 0x003F2C50 overlay DBLL.OLF
+0x003F9B00 data-pointer
 0x003FAEF0 overlay MGRA.OLF
 0x003FAF00 overlay MGRA.OLF
 0x003FCCE0 overlay MGRA.OLF
 0x003FCD20 overlay MGRA.OLF
 0x003FCD60 overlay MGRA.OLF
+0x003FCE40 data-pointer
 0x003FF200 overlay MGRA.OLF
 0x003FF260 overlay MGRA.OLF
 0x003FFC70 overlay MGRA.OLF
 0x00408930 __dt__Q23std8bad_castFv
+0x00408990 data-pointer
 0x0040B2E0 overlay MGEN.OLF
 0x0040B310 overlay MGEN.OLF
 0x0040BA60 overlay MGEN.OLF
 0x0040BA90 overlay MGEN.OLF
+0x0040C930 data-pointer
+0x0040EAB0 data-pointer
+0x0040F430 data-pointer
+0x00411090 data-pointer
+0x00411130 data-pointer
+0x004120A0 data-pointer
+0x00412110 data-pointer
+0x00412270 data-pointer
+0x00412350 data-pointer
+0x00412430 data-pointer
+0x00413C60 data-pointer
 0x00414110 __dt__Q23std9exceptionFv
+0x004147B0 data-pointer
+0x004148C0 data-pointer
+0x004159F0 data-pointer
+0x00415A40 data-pointer
+0x00415A90 data-pointer
 0x00417220 overlay MGRA.OLF
 0x00417480 __dt__Q23std9exceptionFv
 0x004175D0 overlay MGRA.OLF
@@ -1136,14 +1837,33 @@
 0x00419C20 __dt__Q23std9exceptionFv
 0x00419CC0 overlay DBLL.OLF
 0x0041A160 overlay DBLL.OLF
+0x0041A440 data-pointer
+0x0041A450 data-pointer
+0x0041A4C0 data-pointer
+0x0041A590 data-pointer
+0x0041A5F0 data-pointer
+0x0041A7E0 data-pointer
+0x0041A810 data-pointer
+0x0041A840 data-pointer
 0x0041A860 __dt__Q23std9exceptionFv
 0x0041B680 __dt__Q23std9exceptionFv
 0x0041B7C0 __dt__Q23std9exceptionFv
 0x0041B870 __dt__Q23std9exceptionFv
 0x0041BC30 __dt__Q23std9exceptionFv
+0x0041BC90 data-pointer
 0x0041BCF0 __dt__Q23std9exceptionFv
 0x0041C5A0 __dt__Q23std9exceptionFv
+0x0041CA00 data-pointer
+0x0041CA20 data-pointer
+0x0041CA30 data-pointer
 0x0041CA50 __dt__Q23std9exceptionFv
+0x0041D2D0 data-pointer
+0x0041D31C data-pointer
+0x0041D348 data-pointer
+0x0041D374 data-pointer
+0x0041D3A0 data-pointer
+0x0041D3CC data-pointer
+0x0041D3F8 data-pointer
 0x0041D750 __dt__Q23std9exceptionFv
 0x0041D7A0 __dt__Q23std9exceptionFv
 0x0041D7F0 __dt__Q23std9exceptionFv
@@ -1163,6 +1883,23 @@
 0x0041DC50 __dt__Q23std9exceptionFv
 0x0041DCA0 __dt__Q23std9exceptionFv
 0x0041DD60 __dt__Q23std9exceptionFv
+0x00421360 data-pointer
+0x00421390 data-pointer
+0x00421670 data-pointer
+0x004216D0 data-pointer
+0x00421720 data-pointer
+0x00421910 data-pointer
+0x00421BEC data-pointer
+0x00421C30 data-pointer
+0x00421C80 data-pointer
+0x00421DF0 data-pointer
+0x00423F20 data-pointer
+0x004242F0 data-pointer
+0x00424300 data-pointer
+0x00424310 data-pointer
+0x0042DAA0 data-pointer
+0x0042E3C0 data-pointer
+0x0042F1D0 data-pointer
 0x0042F7F0 overlay CLMR.OLF
 0x0042F940 overlay CLMR.OLF
 0x0042FBA0 overlay CLMR.OLF
@@ -1188,7 +1925,33 @@
 0x00431D00 overlay CLMR.OLF
 0x00431D70 overlay CLMR.OLF
 0x00431DA0 __dt__Q23std8bad_castFv
+0x00431E00 data-pointer
+0x00442510 data-pointer
+0x00442520 data-pointer
+0x004425E0 data-pointer
+0x004437D0 data-pointer
+0x004437E0 data-pointer
+0x00444380 data-pointer
+0x00444BA0 data-pointer
+0x00444CC0 data-pointer
+0x00444CD0 data-pointer
+0x004464F0 data-pointer
+0x00446560 data-pointer
+0x0044C410 data-pointer
+0x0044C4E0 data-pointer
+0x0044C7F0 data-pointer
+0x0044CDB0 data-pointer
+0x0044CF20 data-pointer
+0x0044D920 data-pointer
+0x0044DF10 data-pointer
+0x0044E0D0 data-pointer
+0x0044ECA0 data-pointer
+0x0044ED30 data-pointer
+0x00459A60 data-pointer
+0x00461590 data-pointer
 0x004615B0 __dt__Q23std8bad_castFv
+0x00461A70 data-pointer
+0x00461C10 data-pointer
 0x004624E0 overlay MGAG.OLF
 0x00465D50 overlay MGAG.OLF
 0x004662D0 overlay MGAG.OLF
@@ -1215,21 +1978,90 @@
 0x004791C0 __dt__Q23std8bad_castFv
 0x00479220 __dt__Q23std8bad_castFv
 0x00479280 __dt__Q23std9exceptionFv
+0x00479350 data-pointer
+0x0047A980 data-pointer
+0x0047AA20 data-pointer
+0x0047AAE0 data-pointer
+0x0047AC60 data-pointer
+0x0047AEB0 data-pointer
+0x0047B070 data-pointer
+0x0047B0F0 data-pointer
+0x0047B1A0 data-pointer
+0x0047B290 data-pointer
+0x0047B340 data-pointer
+0x0047B410 data-pointer
+0x0047B4F0 data-pointer
+0x0047B770 data-pointer
+0x0047B970 data-pointer
+0x0047BB80 data-pointer
+0x0047BB90 data-pointer
+0x0047BBA0 data-pointer
+0x0047BD00 data-pointer
+0x0047C030 data-pointer
+0x0047C040 data-pointer
+0x0047C050 data-pointer
+0x0047C060 data-pointer
+0x0047C160 data-pointer
+0x0047C170 data-pointer
+0x0047C180 data-pointer
+0x0047C190 data-pointer
+0x0047C1A0 data-pointer
+0x0047C1B0 data-pointer
+0x0047C1C0 data-pointer
+0x0047C430 data-pointer
+0x0047C440 data-pointer
+0x0047C670 data-pointer
+0x0047C6C0 data-pointer
+0x0047C700 data-pointer
+0x0047C740 data-pointer
+0x0047C9A0 data-pointer
+0x0047C9B0 data-pointer
+0x0047C9C0 data-pointer
+0x0047CBC0 data-pointer
+0x0047CBD0 data-pointer
+0x0047CBE0 data-pointer
+0x0047CBF0 data-pointer
+0x0047CC80 data-pointer
+0x0047CEC0 data-pointer
+0x0047CED0 data-pointer
+0x0047CEE0 data-pointer
+0x0047CEF0 data-pointer
+0x0047D120 data-pointer
 0x004865B0 overlay DBLL.OLF
+0x0048D430 data-pointer
+0x0048D460 data-pointer
 0x0048D740 __dt__Q23std8bad_castFv
+0x0048D7A0 data-pointer
 0x0048E7E0 overlay MGAG.OLF
 0x0048F080 overlay MGAG.OLF
+0x00490B00 data-pointer
 0x00492C40 __dt__Q23std9exceptionFv
 0x00492CF0 __dt__Q23std9exceptionFv
+0x00492D50 data-pointer
 0x00492D70 __dt__Q23std9exceptionFv
 0x00492F60 __dt__Q23std9exceptionFv
+0x00493090 data-pointer
 0x004930E0 __dt__Q23std9exceptionFv
+0x00493700 data-pointer
 0x0049DCD0 __dt__Q23std8bad_castFv
+0x0049EDE0 data-pointer
 0x0049F3E0 overlay MGRA.OLF
 0x0049F4D0 overlay DBLL.OLF
 0x0049F900 overlay MGRA.OLF
+0x004A28C0 data-pointer
 0x004A2BE0 overlay DBLL.OLF
 0x004A3900 __dt__Q23std8bad_castFv
+0x004A76B0 data-pointer
+0x004A7A10 data-pointer
+0x004A7A60 data-pointer
+0x004A82B0 data-pointer
+0x004A8D30 data-pointer
+0x004A9050 data-pointer
+0x004A9770 data-pointer
+0x004AE0A0 data-pointer
+0x004AE0B0 data-pointer
+0x004AF2B0 data-pointer
+0x004AF2C0 data-pointer
 0x004B0BF0 overlay CLMR.OLF
 0x004B2760 __dt__Q23std8bad_castFv
 0x004B27C0 overlay CLMR.OLF
@@ -1238,8 +2070,27 @@
 0x004B2AC0 overlay CLMR.OLF
 0x004B2B00 overlay CLMR.OLF
 0x004B2B10 overlay CLMR.OLF
+0x004B3FE0 data-pointer
+0x004B4050 data-pointer
+0x004B4060 data-pointer
+0x004BA320 data-pointer
+0x004BBDC0 data-pointer
+0x004BC450 data-pointer
+0x004BC460 data-pointer
 0x004BDCC0 __dt__Q23std8bad_castFv
+0x004BDEC0 data-pointer
+0x004BDED0 data-pointer
 0x004BDF70 __dt__Q23std9exceptionFv
+0x004BDFC0 data-pointer
+0x004BE120 data-pointer
+0x004BE220 data-pointer
+0x004BE2F0 data-pointer
+0x004BE300 data-pointer
+0x004BE3C0 data-pointer
+0x004BE590 data-pointer
+0x004BE6E0 data-pointer
+0x004BE7B0 data-pointer
+0x004BE990 data-pointer
 0x004BEB60 __dt__Q23std8bad_castFv
 0x004BEBC0 __dt__Q23std8bad_castFv
 0x004BEC20 __dt__Q23std8bad_castFv
@@ -1250,10 +2101,16 @@
 0x004BEE00 __dt__Q23std8bad_castFv
 0x004BEE60 __dt__Q23std8bad_castFv
 0x004BF040 __dt__Q23std8bad_castFv
+0x004BF0A0 data-pointer
 0x004BFB50 overlay DBLL.OLF
 0x004BFCC0 overlay DBLL.OLF
 0x004BFD10 overlay DBLL.OLF
 0x004BFD40 overlay TRAC.OLF
+0x004BFD50 data-pointer
+0x004C7830 data-pointer
+0x004C7EB0 data-pointer
+0x004C85C0 data-pointer
+0x004C8C40 data-pointer
 0x004C97A0 overlay DBLL.OLF
 0x004C97F0 overlay DBLL.OLF
 0x004C9B50 overlay DBLL.OLF
@@ -1266,12 +2123,23 @@
 0x004F0400 __dt__Q23std9exceptionFv
 0x004F3D50 overlay DBLL.OLF
 0x004F70E0 overlay DBLL.OLF
+0x005238D0 data-pointer
+0x00523940 data-pointer
+0x00523950 data-pointer
+0x00523960 data-pointer
+0x00523970 data-pointer
+0x00523980 data-pointer
+0x00523990 data-pointer
 0x00529390 __dt__Q23std8bad_castFv
 0x00529D70 overlay JPEG.OLF
 0x00529F30 overlay JPEG.OLF
 0x00529F60 overlay JPEG.OLF
 0x0052D020 __dt__Q23std9exceptionFv
 0x00533130 overlay DBLL.OLF
+0x00538490 data-pointer
+0x00538840 data-pointer
+0x005395A0 data-pointer
+0x00539F90 data-pointer
 0x0053B040 __dt__Q23std9exceptionFv
 0x0053E108 GetRomName
 0x0053E178 IsT10K

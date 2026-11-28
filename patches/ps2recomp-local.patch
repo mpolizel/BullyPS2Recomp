@@ -54,7 +54,7 @@ index 8589e09..9535838 100644
              if (!node)
                  return false;
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index 1d95b1f..1b37080 100644
+index 1d95b1f..b5f8ddd 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
 @@ -452,6 +452,24 @@ elseif(EXISTS "${ROOT_MAIN_CPP}")
@@ -82,6 +82,50 @@ index 1d95b1f..1b37080 100644
  if(PS2X_IS_ANDROID)
      add_library(ps2EntryRunner SHARED
          ${RUNNER_SRC_FILES}
+@@ -464,7 +482,42 @@ else()
+     )
+ endif()
+ 
+-if(PS2X_ENABLE_RUNNER_UNITY_BUILD)
++option(PS2X_RUNNER_STABLE_UNITY "Group generated runner files into unity files by guest address" ON)
++if(PS2X_ENABLE_RUNNER_UNITY_BUILD AND PS2X_RUNNER_STABLE_UNITY)
++    # Batch-size unity files renumber every batch after an added/removed source, so one new
++    # function recompiled thousands of units. Group by guest address instead (2 KB buckets, per
++    # overlay prefix): a file always lands in the same unity file and changes stay local.
++    set_target_properties(ps2EntryRunner PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROUP)
++    foreach(PS2X_RUNNER_SRC IN LISTS RUNNER_SRC_FILES)
++        get_filename_component(PS2X_RUNNER_SRC_NAME "${PS2X_RUNNER_SRC}" NAME)
++        get_source_file_property(PS2X_RUNNER_SKIP "${PS2X_RUNNER_SRC}" SKIP_UNITY_BUILD_INCLUSION)
++        if(PS2X_RUNNER_SKIP)
++            continue()
++        endif()
++        if(PS2X_RUNNER_SRC_NAME MATCHES "^(ovl_[A-Za-z0-9]+__)?.*_0x([0-9a-f]+)\\.cpp$")
++            set(PS2X_RUNNER_PREFIX "${CMAKE_MATCH_1}")
++            string(LENGTH "${CMAKE_MATCH_2}" PS2X_RUNNER_HEXLEN)
++            if(PS2X_RUNNER_HEXLEN GREATER 3)
++                math(EXPR PS2X_RUNNER_CUT "${PS2X_RUNNER_HEXLEN} - 3")
++                string(SUBSTRING "${CMAKE_MATCH_2}" 0 ${PS2X_RUNNER_CUT} PS2X_RUNNER_PAGE)
++            else()
++                set(PS2X_RUNNER_PAGE "0")
++                set(PS2X_RUNNER_CUT 0)
++            endif()
++            # 4 KB page plus the high bit of the next hex digit -> 2 KB bucket
++            string(SUBSTRING "${CMAKE_MATCH_2}" ${PS2X_RUNNER_CUT} 1 PS2X_RUNNER_NIB)
++            if(PS2X_RUNNER_NIB MATCHES "^[0-7]$")
++                set(PS2X_RUNNER_HALF "a")
++            else()
++                set(PS2X_RUNNER_HALF "b")
++            endif()
++            set_source_files_properties("${PS2X_RUNNER_SRC}" PROPERTIES
++                UNITY_GROUP "${PS2X_RUNNER_PREFIX}p${PS2X_RUNNER_PAGE}${PS2X_RUNNER_HALF}")
++        else()
++            set_source_files_properties("${PS2X_RUNNER_SRC}" PROPERTIES UNITY_GROUP "misc")
++        endif()
++    endforeach()
++elseif(PS2X_ENABLE_RUNNER_UNITY_BUILD)
+     set_target_properties(ps2EntryRunner PROPERTIES
+         UNITY_BUILD ON
+         UNITY_BUILD_BATCH_SIZE "${PS2X_RUNNER_UNITY_BUILD_BATCH_SIZE}"
 diff --git a/ps2xRuntime/cmake/ReleaseMode.cmake b/ps2xRuntime/cmake/ReleaseMode.cmake
 index ba22f9b..6c2b214 100644
 --- a/ps2xRuntime/cmake/ReleaseMode.cmake
@@ -206,6 +250,21 @@ index 2ded06e..9d7d397 100644
      EeKernelSnapshot next{};
      next.sequence = ++m_snapshotSequence;
      next.eeCycle = m_eeCycle;
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
+index f6f3e41..990cc41 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
+@@ -575,6 +575,10 @@ namespace ps2_stubs
+                                                   << " pathAddr=0x" << pathAddr
+                                                   << " path=\"" << sanitizeForLog(path) << "\""
+                                                   << std::dec << std::endl);
++            std::ostringstream hex;
++            for (size_t i = 0; i < std::min<size_t>(path.size(), 24u); ++i)
++                hex << std::hex << std::setw(2) << std::setfill('0') << (static_cast<unsigned>(path[i]) & 0xFFu) << ' ';
++            RUNTIME_LOG("[sceCdSearchFile:bytes] " << hex.str() << std::endl);
+         }
+         ++traceCount;
+ 
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
 index 6eaafc7..cffdd1e 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
@@ -261,6 +320,140 @@ index 6eaafc7..cffdd1e 100644
              return readHostRange(entry.hostPath, offset, dst, byteCount);
          }
  
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp
+index 743ede1..a4ea5ed 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "Common.h"
+ #include "LibC.h"
+ #include "ps2_log.h"
+@@ -124,6 +125,12 @@ namespace ps2_stubs
+         uint32_t srcAddr = getRegU32(ctx, 5);  // $a1
+         uint32_t size = getRegU32(ctx, 6);     // $a2
+         size = sanitizeMemTransferSize(size, "memcpy");
++        // PS2X_WATCH_MEMCPY=<guest addr>: log memcpy calls whose destination covers that address.
++        static const uint32_t s_watchAddr = []{ const char *v = std::getenv("PS2X_WATCH_MEMCPY"); return v ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) & 0x01FFFFFFu : 0u; }();
++        if (s_watchAddr != 0u && (destAddr & 0x01FFFFFFu) <= s_watchAddr && s_watchAddr < (destAddr & 0x01FFFFFFu) + size)
++            std::cerr << "[memcpy:watch] dst=0x" << std::hex << destAddr << " src=0x" << srcAddr << " size=0x" << size
++                      << " ra=0x" << getRegU32(ctx, 31) << " s3=0x" << getRegU32(ctx, 19) << " s0=0x" << getRegU32(ctx, 16)
++                      << " s1=0x" << getRegU32(ctx, 17) << " s2=0x" << getRegU32(ctx, 18) << std::dec << std::endl;
+ 
+         uint32_t copied = 0u;
+         uint32_t curDst = destAddr;
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp
+index 44eaef4..9b4d85f 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp
+@@ -17,6 +17,7 @@ extern "C"
+ #endif
+ 
+ #include <deque>
++#include <unordered_map>
+ #include <memory>
+ 
+ #include "Syscalls/Helpers/State.h"
+@@ -1590,14 +1591,27 @@ namespace ps2_stubs
+                 return;
+             }
+ 
+-            const uint32_t cbDataAddr = runtime->guestMalloc(kMpegCallbackDataSize, 16u);
+-            if (cbDataAddr == 0u)
++            // The callback data block must not come from guestMalloc: that heap starts after the ELF
++            // image, in the same range the game's own allocator hands out, so the runtime's blocks
++            // landed on game objects (Bully: the movie audio buffer manager), the callback then
++            // computed bad copy ranges and overflowed into unrelated globals. Use a fixed ring of
++            // slots carved once from the async callback area (top of RAM, below the main stack).
++            static uint32_t s_cbPoolBase = 0u;
++            static uint32_t s_cbPoolNext = 0u;
++            constexpr uint32_t kCbPoolSlots = 256u;
++            if (s_cbPoolBase == 0u)
+             {
+-                return;
++                const uint32_t poolBytes = kCbPoolSlots * kMpegCallbackDataSize;
++                const uint32_t top = runtime->reserveAsyncCallbackStack(poolBytes, 16u);
++                if (top == 0u)
++                {
++                    return;
++                }
++                s_cbPoolBase = (top + 0x10u) - poolBytes;
+             }
++            const uint32_t cbDataAddr = s_cbPoolBase + (s_cbPoolNext++ % kCbPoolSlots) * kMpegCallbackDataSize;
+             if (!writeMpegCallbackData(rdram, cbDataAddr, event))
+             {
+-                runtime->guestFree(cbDataAddr);
+                 return;
+             }
+ 
+@@ -1613,10 +1627,7 @@ namespace ps2_stubs
+             GuestInvocation invocation{};
+             invocation.kind = GuestInvocationKind::RpcCallback;
+             invocation.context = callbackCtx;
+-            invocation.onComplete = [runtime, cbDataAddr](const R5900Context &, R5900Context &)
+-            {
+-                runtime->guestFree(cbDataAddr);
+-            };
++            invocation.onComplete = [](const R5900Context &, R5900Context &) {};
+             runtime->eeScheduler().queueInvocation(std::move(invocation));
+         }
+ 
+@@ -2486,7 +2497,27 @@ namespace ps2_stubs
+             ++g_mpeg_stub_state.isEndTraceCount;
+         }
+ 
+-        setReturnS32(ctx, (ended && playback.decodedFrames.empty() && presentationComplete) ? 1 : 0);
++        // Games that stream the PSS through their own IOP module (Bully: CDSTREAM.IRX over RPC) never
++        // trip the runtime's CD-stream EOF, so the producer-EOF rule above never fires and the player
++        // waits forever after the last frame. Real libmpeg reports the end from the decoder side
++        // (sequence_end_code), so also end once a sequence end was seen, every decoded frame has been
++        // presented, and that has held for half a second of vblanks (guards multi-sequence streams).
++        bool sequenceFinished = false;
++        {
++            static std::unordered_map<uint32_t, uint64_t> s_sequenceDoneSince;
++            const uint64_t nowTick = runtime != nullptr ? runtime->eeScheduler().currentVSyncTick() : 0u;
++            if (playback.sawSequenceEnd && playback.decodedFrames.empty() && presentationComplete)
++            {
++                auto it = s_sequenceDoneSince.try_emplace(mpegAddr, nowTick).first;
++                sequenceFinished = nowTick >= it->second + 30u;
++            }
++            else
++            {
++                s_sequenceDoneSince.erase(mpegAddr);
++            }
++        }
++
++        setReturnS32(ctx, ((ended || sequenceFinished) && playback.decodedFrames.empty() && presentationComplete) ? 1 : 0);
+     }
+ 
+     void sceMpegIsRefBuffEmpty(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp
+index ccfca5e..011bb39 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "Common.h"
+ #include "FileIO.h"
+ 
+@@ -39,6 +40,8 @@ namespace ps2_syscalls
+ 
+         const int32_t descriptor = runtime->vfs().open(ps2Path, static_cast<uint32_t>(flags), currentVfsMounts(), runtime->romDevice());
+         setReturnS32(ctx, descriptor);
++        if (std::getenv("PS2X_FIO_LOG"))
++            std::cerr << "[fio] open \"" << ps2Path << "\" flags=0x" << std::hex << flags << std::dec << " -> fd " << descriptor << std::endl;
+     }
+ 
+     void fioClose(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+@@ -121,6 +124,8 @@ namespace ps2_syscalls
+             return;
+         }
+         const size_t bytesRead = static_cast<size_t>(readResult);
++        if (std::getenv("PS2X_FIO_LOG"))
++            std::cerr << "[fio] read fd " << ps2Fd << " -> 0x" << std::hex << bufAddr << "..0x" << (bufAddr + bytesRead) << std::dec << " (" << bytesRead << " bytes)" << std::endl;
+         if (bytesRead > 0)
+         {
+             ps2TraceGuestRangeWrite(rdram, bufAddr, static_cast<uint32_t>(bytesRead), "fioRead", ctx);
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
 index 07fcd29..7d149e3 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
@@ -310,6 +503,45 @@ index 07fcd29..7d149e3 100644
          }
  
          void pushSifRpcDebugEvent(SifRpcDebugEvent event)
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
+index 401e53e..80b3b29 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
+@@ -534,8 +534,14 @@ namespace ps2_syscalls
+         if (stack != 0u && stackSize != 0u && stackSize < PS2_RAM_SIZE)
+         {
+             // crt0 often places the main stack in the top of RAM, where callback stacks are carved from.
+-            const uint32_t stackBase = stack == 0xFFFFFFFFu ? PS2_RAM_SIZE - stackSize : stack;
+-            runtime->excludeAsyncCallbackStackRange(stackBase, stackBase + stackSize);
++            // Exclude where the stack actually lives: it grows down from the returned sp. With
++            // stack == -1 the sp above is RAM_SIZE - stackSize, so the live stack is
++            // [sp - stackSize, sp); excluding [RAM_SIZE - stackSize, RAM_SIZE) left it open and
++            // callback stacks were carved on top of the main thread's frames (Bully: the movie
++            // stream callback overwrote the player's saved $ra).
++            const uint32_t stackTop = sp;
++            const uint32_t stackBase = stackTop > stackSize ? stackTop - stackSize : 0u;
++            runtime->excludeAsyncCallbackStackRange(stackBase, stackTop);
+         }
+         setReturnU32(ctx, sp);
+     }
+@@ -549,7 +555,7 @@ namespace ps2_syscalls
+         const uint32_t heapBase = (heapBaseRaw + 0xFu) & ~0xFu;
+ 
+         // Silent Hill and other games often pass -1 (0xFFFFFFFF) to mean "rest of RAM".
+-        static constexpr uint32_t kDefaultGuestHeapEnd = 0x01F00000u;
++        static constexpr uint32_t kDefaultGuestHeapEnd = 0x01FF8000u; // up to the main stack (kGuestHeapHardLimit)
+         uint32_t heapLimit = kDefaultGuestHeapEnd;
+ 
+         if (heapSize != 0u && heapSize != 0xFFFFFFFFu)
+@@ -589,7 +595,7 @@ namespace ps2_syscalls
+     {
+         (void)rdram;
+ 
+-        static constexpr uint32_t kDefaultGuestHeapEnd = 0x01F00000u;
++        static constexpr uint32_t kDefaultGuestHeapEnd = 0x01FF8000u; // up to the main stack (kGuestHeapHardLimit)
+ 
+         const uint32_t ret = runtime
+                                  ? runtime->guestHeapLimit()
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 index 010bda4..71cccd9 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
@@ -419,7 +651,7 @@ index ec69e25..94a7355 100644
              using Traits = PixelStorageTraits<psm>;
              constexpr Extent2D extent = Traits::PageExtent();
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..b0e62c2 100644
+index e60e0ba..bd60e86 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -30,6 +30,7 @@
@@ -430,7 +662,58 @@ index e60e0ba..b0e62c2 100644
  
  namespace ps2_stubs
  {
-@@ -1193,10 +1194,87 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
+@@ -94,7 +95,16 @@ namespace
+     constexpr uint32_t kGuestHeapDefaultBase = 0x00100000u;
+     constexpr uint32_t kGuestHeapDefaultAlignment = 16u;
+     constexpr uint32_t kGuestHeapSafetyPad = 0x1000u;
+-    constexpr uint32_t kGuestHeapHardLimit = 0x01F00000u;
++    // The guest heap (newlib malloc is bound to the runtime allocator) may grow up to the main
++    // stack: games size their heaps against "RAM top minus stack" (Bully hard-codes 0x1FF8000 and
++    // mallocs 13.5 MB + 11.6 MB). Capping it at 0x1F00000 made the second heap allocation return
++    // NULL and the game then carved its movie arena out of address 0 (over its own code/data).
++    constexpr uint32_t kGuestHeapHardLimit = 0x01FF8000u;
++    // Runtime-owned guest memory (callback stacks, callback data) lives in the EE kernel area,
++    // which games never load into and the runtime does not need because it emulates the kernel in
++    // host code. 0x70000-0x80000 is left alone: games copy kernel patches there (Bully: 0x74000+).
++    constexpr uint32_t kAsyncCallbackFloor = 0x00080000u;
++    constexpr uint32_t kAsyncCallbackTop = 0x000F0000u;
+ 
+     constexpr uint32_t COP0_CAUSE_EXCCODE_MASK = 0x0000007Cu;
+     constexpr uint32_t COP0_CAUSE_BD = 0x80000000u;
+@@ -582,8 +592,8 @@ PS2Runtime::PS2Runtime()
+     m_guestHeapLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+     m_guestHeapSuggestedBase = kGuestHeapDefaultBase;
+     m_guestHeapConfigured = false;
+-    m_asyncCallbackStackFloor = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+-    m_asyncCallbackStackTop = PS2_RAM_SIZE;
++    m_asyncCallbackStackFloor = kAsyncCallbackFloor;
++    m_asyncCallbackStackTop = kAsyncCallbackTop;
+ }
+ 
+ void PS2Runtime::setDebugUiCallbacks(DebugUiCallback initCallback,
+@@ -806,6 +816,9 @@ bool PS2Runtime::initialize(const char *title)
+             std::cerr << "Failed to initialize PS2 memory" << std::endl;
+             return false;
+         }
++        // Host address of guest RAM, for external tools (e.g. a write watchpoint on a guest address).
++        std::cerr << "[mem] rdram host=0x" << std::hex << reinterpret_cast<uintptr_t>(m_memory.getRDRAM())
++                  << std::dec << std::endl;
+ 
+         if (!syncCoreSubsystems())
+         {
+@@ -1056,8 +1069,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+     {
+         std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
+         const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+-        m_asyncCallbackStackFloor = std::min(std::max(hardLimit, suggestedHeapBase), PS2_RAM_SIZE);
+-        m_asyncCallbackStackTop = PS2_RAM_SIZE;
++        (void)hardLimit;
++        m_asyncCallbackStackFloor = kAsyncCallbackFloor;
++        m_asyncCallbackStackTop = kAsyncCallbackTop;
+     }
+ 
+     LoadedModule module;
+@@ -1193,10 +1207,88 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
      return replaceFunction(address, func);
  }
  
@@ -449,7 +732,8 @@ index e60e0ba..b0e62c2 100644
 +            std::cerr << "[thread] id=" << t.id << " prio=" << t.currentPriority << "/" << t.initialPriority
 +                      << " status=" << static_cast<int>(t.status) << " wait=" << static_cast<int>(t.waitReason)
 +                      << " waitId=" << t.waitId << std::hex << " entry=0x" << t.entry << " pc=0x" << t.pc
-+                      << " ra=0x" << t.ra << std::dec << " depth=" << t.invocationDepth << std::endl;
++                      << " ra=0x" << t.ra << " sp=0x" << t.sp << " stack=0x" << t.stack << "/0x" << t.stackSize
++                      << std::dec << " depth=" << t.invocationDepth << std::endl;
 +        }
 +    }
 +
@@ -519,7 +803,7 @@ index e60e0ba..b0e62c2 100644
  }
  
  const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
-@@ -1232,6 +1310,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
+@@ -1232,6 +1324,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
          }
      }
  
@@ -534,7 +818,7 @@ index e60e0ba..b0e62c2 100644
      std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
                << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
                << " tableEnd=0x" << g_ps2RecompiledFunctionTableEnd
-@@ -2537,6 +2623,8 @@ void PS2Runtime::run()
+@@ -2537,6 +2637,8 @@ void PS2Runtime::run()
                                                 << " vif=" << curVif
                                                 << std::endl);
  
@@ -543,7 +827,7 @@ index e60e0ba..b0e62c2 100644
              }
          });
          uint32_t presentWidth = FB_WIDTH;
-@@ -2547,11 +2635,15 @@ void PS2Runtime::run()
+@@ -2547,11 +2649,15 @@ void PS2Runtime::run()
          ClearBackground(BLACK);
          const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
          const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
