@@ -308,3 +308,21 @@ despacho no runtime conforme o overlay residente.
 - PS2X_TRACE_LOOKUP_FILE=runs/lua_bindings.txt (tabela {nome, funcao} dos bindings Lua, 1478) mostra a sequencia de
   chamadas dos scripts; PS2X_WATCH agora aceita ate 64 KB por item.
 - run114: cutscene de abertura em 3D (barras de cinema, ceu), geometria quebrada (triangulos enormes) e ~15 vblanks/s.
+
+## Geometria 3D quebrada na cutscene (run115-124)
+- PS2X_XGKICK_DUMP=<arq>[,skip] grava os pacotes PATH1 (VU1 -> GS); tools/gif_dump.py resume (tags, vertices,
+  ADC). No inicio 98% dos vertices saiam com ADC (nao desenha) e colapsados no centro -> erro antes do GS.
+- PS2X_VU1_SNAP=<prefixo>,<skip>,<n> (+ PS2X_VU1_SNAP_RAM=1 grava a RAM do EE junto) e PS2X_VU1_TRACE=<arq>,<skip>,<n>
+  (valores escritos por instrucao); tools/vu_dis.py desmonta o microcodigo/registradores/memoria do snapshot.
+  O Bully usa MSCNT (continua em 0x1310: jr vi15), quase nunca MSCAL.
+- O programa e de skinning: as matrizes dos ossos (memoria do VU1 ~0x2d5+) vinham com +-FLT_MAX/NaN. Na RAM:
+  RpHAnimHierarchy -> RtAnimInterpolator (callbacks 0x2e6df0 etc., quadros-chave comprimidos int16).
+- Bugs do recompilador corrigidos:
+  1) MMI de permutacao errados: PEXEW (usado para montar o z do quaternion), PEXCW, PROT3W, PEXEH, PEXCH, PREVH,
+     PINTH, PINTEH (mmi_translation_helpers.cpp, expressoes inline - o header do PCH nao muda).
+  2) VU0 macro: escrita em vf0 era real (o jogo faz vsub.xyz vf0,... so pelas flags) -> vf0 virava lixo e todo
+     vadd ..., vf0 (traducao da animacao) dava FLT_MAX. Agora descartada.
+  3) VU0 macro nao atualizava MAC/STATUS: ops FMAC agora gravam MAC (Z/S) e STATUS Z/S + sticky (teste de caixa
+     FUN_001313d0 le o SS). VCLIP com bits +/- trocados; VDIV por zero da +-FLT_MAX.
+- run124: cutscene com carro, Jimmy e a mae, portao da escola e "Welcome to Bullworth". Falta: chao/predios (o
+  mundo), texturas desbotadas, velocidade.
