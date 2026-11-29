@@ -241,3 +241,70 @@ despacho no runtime conforme o overlay residente.
 - After: 3191/3194 sampled blocks identical to the PSS byte for byte (the 3 others are after the movie end);
   click ratio 1.06 (reference 1.06).
 - Note: `runs/audio_referencia_pss.wav` / older reference WAVs were not trustworthy; `tools/pss_audio_ref.py` output is.
+
+## Depois do video: 2 fps no carregamento (run75-81)
+
+- Causa: AUDVAG.IRX (streamer de audio, carregado apos o video) faz `while (sceSifBindRpc(&cd, 0xADDA) ... cd.server == 0)`
+  sem esperar; o sifcmd 15/16 do IOP era stub (nunca preenchia `server`) -> IOP girando e o EE a 2 vblanks/s.
+  `PS2X_IOP_IMPORT_STATS=1` mostra os imports do IOP mais chamados (library:ordinal@ra).
+- Correcao: RPC IOP -> EE. IopHost::eeRpcServer/callEeRpc; BindRpc preenche client+0x24 quando o EE registrou o sid;
+  CallRpc copia o envio para o buffer do servidor EE, roda a funcao do servidor como invocacao do EE, copia a resposta
+  para o IOP e acorda a thread (IopKernel::wakeSleeping, fila de conclusoes drenada em runCycles). O sceSifRpcLoop do
+  EE e stub (a thread do servidor sai), por isso o servidor roda direto.
+- Funcoes que so existem por ponteiro e o Ghidra nao achou: 0x14ECE0 (`jr ra; move v0,a0`, endereco montado no delay
+  slot de um j), 0x477AB0, 0x100220, 0x11E3C0, 0x11E5FC -> recomp/functions.csv + tools/ghidra/bully_extra_entries.txt.
+- Overlays: o Metrowerks poe os CONSTRUTORES no segmento de DATA (tabela em header+0x18/0x1C). 11 dos 17 overlays.
+  CLMR (roupas) chamava 0x75EC80 nao recompilado. tools/olf_to_elf.py agora semeia os ctors e marca o data como RWX.
+- Estado (run81): carrega TRAC/CLMR, LOADSC*.TXD, *.DAT, WORLD.IMG/DIR; ultimo print do jogo
+  "ClothingManagerImpl::BuildPlayer started". Depois: tela preta so com a letra do BULLY, nenhuma leitura de disco,
+  so a thread principal viva rodando IA de pedestres (FUN_004d00a0/4cfd00/485340), ~25 vblanks/s (perfil: troca de
+  thread por excecao + IOP). Falta descobrir o que o estado de carregamento espera.
+- Ferramentas: tools/ghidra/DecompileAt.java (decompila funcoes no projeto Ghidra), tools/mips_dis.py.
+
+## Tela preta depois do BuildPlayer: VRNEXT (run82-83)
+- `sample_profile.py --stacks` (StackWalk64 nas funcoes recompiladas) mostrou FUN_004d00a0 (IA de pedestres) sem
+  nunca retornar: o 2o laco comeca num indice aleatorio do VU0 (vrnext -> vsub.w vf0 -> vmul -> vadd -> vftoi0).
+- Bug do recompilador: VRNEXT so avancava o gerador e nao escrevia ft; VRGET/VRINIT/VRXOR/CTC2 R tambem fora do
+  hardware. Agora (vu_translation_helpers.cpp): R = LFSR de 23 bits (taps 4 e 22) guardado como 0x3F800000|bits,
+  VRNEXT/VRGET escrevem em ft com a mascara de destino, VRINIT/VRXOR/CTC2 mantem o expoente 0x3F8.
+- run83: passa para "AddPedActionNode Act/Conv/1_0x.act" e mostra "Welcome to Bullworth" (titulo da 1a missao) em
+  fundo preto por minutos, ~38 vblanks/s. So 8 transferencias VIF no run inteiro: o 3D (RenderWare: VIF1 -> VU1)
+  nao chega ao GS ou a cutscene nao comeca. Proximo passo.
+- tools/build_ps2recomp.bat aceita um alvo (`ps2_recomp`): o ps2xStudio nao compila com o ImGuiFileDialog atual.
+
+## "Welcome to Bullworth" parado (run84-92) - em investigacao
+- PS2X_DMA_STATS=1: por frame ~1 VIF1 (so DIRECT = 2D/path2) + 1 GIF; [vu1] starts=0 xgkicks=0 -> nenhum 3D.
+- O "BULLY" letra a letra = indicador de carregamento. Por frame o EE so consulta CDSTREAM fn4 (posicao) e o AUDVAG
+  (0xBCFF: 0x200C = volume do stream 1, mais status). Nenhuma leitura nova de disco; CUTS.IMG e SCRIPTS.IMG nunca
+  sao abertos (sceCdSearchFile).
+- AUDVAG (lido com tools/mips_dis.py): servidor 0xBCFF em +0x9AB0, tipo 3 -> tabela de comandos em +0xA590
+  (0x2000..0x201A); global +0xBE44 = buffer alocado por 0x2012 (ok, 0x161180). Threads IDLE (busy loop), DMA,
+  FILE, TIMER; timers do IOP funcionam (PS2X_IOP_TIMER_LOG), DMA do core 1 para a SPU2 continua (522 x 2 KB).
+- FUN_00147a30/00147e40 = streaming (estilo CStreaming): usa CDSTREAM fn4/1/3; sem pedidos pendentes.
+- Diagnosticos novos: PS2X_DMA_STATS, PS2X_IOP_PEEK=addr,..., PS2X_IOP_THREADS, PS2X_IOP_TIMER_LOG,
+  tools/sample_profile.py --stacks, DecompileAt.java lista chamadores.
+- Proximo: descobrir o que o estado da 1a missao espera antes de abrir SCRIPTS.IMG/CUTS.IMG (decompilar o
+  laco principal/estado do jogo a partir do que desenha "Welcome to Bullworth").
+- Causa do "Welcome to Bullworth" (run94-99): o jogo para de desenhar o mundo enquanto 0x5E4FB8 (objeto da tela de
+  carregamento) != 0 (FUN_001f5320). Tela aberta por FUN_001f6d80 (contador 0x5E4FA4), fechada por FUN_001f6c90.
+  A que fica aberta vem do sistema de fade (objeto 0x686D30, FUN_001d4a70): fade para preto completo -> FUN_001d6380
+  -> abre a tela; so fecha no fade-in, que ninguem pede (estado +0xA4 == +0xA8 == 1). SCRIPTS.IMG/CUTS.DIR SAO abertos.
+- Web: PCSX2 roda Bully quase sem problemas e sem gamefix especifico (wiki.pcsx2.net/Bully) -> bug nosso.
+- Proximo: descobrir quem deveria pedir o fade-in (script da missao 1 / cutscene FUN_0015cef0) e o que ele espera;
+  ideal comparar com o PCSX2 (precisa da BIOS do usuario) no mesmo ponto.
+- ATENCAO: prints temporarios [lscreen] em src/runner/FUN_001f6d80*.cpp e FUN_001f6c90*.cpp (somem no proximo stage).
+
+## Passou do "Welcome to Bullworth" -> cutscene 3D (run100-114, comparando com PCSX2)
+- PCSX2 v2.8.2 portatil em projetos/tools/pcsx2 (fora do repo), BIOS SCPH-39001 do usuario, PINE ligado (porta 28011).
+  tools/pine_peek.py (le memoria do EE ao vivo), tools/pine_dump.py + tools/state_diff.py (compara estado),
+  log do console do EE no PCSX2 (logs/emulog.txt) para comparar a sequencia de prints do jogo.
+- 1) Relogio do jogo parado: CTimer (FUN_00210300) mede o frame com COP0 Count (FUN_002101e0); o runtime nunca
+  avancava ctx->cop0_count -> Wait() dos scripts Lua nunca acordava. Agora MFC0/MTC0 Count chamam
+  ps2xCop0Count/ps2xSetCop0Count (EeScheduler.cpp, contador de ciclos do EE) via extern local no codigo gerado.
+- 2) Pool de objetos (CPool 220 x 0x2A0) estourava logo apos "CCutsceneMgr used": FUN_0038c9d0 instancia objetos de
+  area cujo estado (+0x3D) != 5; no nosso o estado era 6 (1->2, 5->6). Causa: arredondamento. EE FPU arredonda para
+  zero e CVT.W.S trunca; o runtime usava round-to-nearest (FPU_CVT_W_S = nearbyintf). Correcao: fesetround(FE_TOWARDZERO)
+  na GameThread (como o "Chop/Zero" do PCSX2). Sem isso: 316 objetos a mais, pool cheio, new() NULL e jalr para 0.
+- PS2X_TRACE_LOOKUP_FILE=runs/lua_bindings.txt (tabela {nome, funcao} dos bindings Lua, 1478) mostra a sequencia de
+  chamadas dos scripts; PS2X_WATCH agora aceita ate 64 KB por item.
+- run114: cutscene de abertura em 3D (barras de cinema, ceu), geometria quebrada (triangulos enormes) e ~15 vblanks/s.

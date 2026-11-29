@@ -57,6 +57,15 @@ def seeds(h, text, data, main_targets=()):
         v = struct.unpack_from("<I", data, off)[0]
         if base <= v < base + tsz and v % 4 == 0:
             out.add(v)
+    # ctors: a tabela (header +0x18/+0x1C) aponta para funcoes que o Metrowerks poe no DATA
+    # (11 dos 17 overlays; CLMR travava o carregamento chamando 0x75EC80 nao recompilado)
+    c0, c1 = h["ctors"]
+    for a in range(c0, c1, 4):
+        off = a - base - tsz
+        if 0 <= off <= len(data) - 4:
+            v = struct.unpack_from("<I", data, off)[0]
+            if base <= v < base + tsz + len(data) and v % 4 == 0:
+                out.add(v)
     # alvos de JAL do ELF principal que caem neste overlay e parecem inicio de funcao
     for t in main_targets:
         if base + HEADER <= t < base + tsz:
@@ -97,8 +106,8 @@ def build_elf(h, text, data, seed_addrs):
         nm = f"ovl_{a:08x}".encode()
         idx = len(strtab)
         strtab += nm + b"\0"
-        # st_name, st_value, st_size, st_info(GLOBAL FUNC), st_other, st_shndx(.text=1)
-        syms.append(struct.pack("<IIIBBH", idx, a, 0, (1 << 4) | 2, 0, 1))
+        # st_name, st_value, st_size, st_info(GLOBAL FUNC), st_other, st_shndx(.text=1, .data=2)
+        syms.append(struct.pack("<IIIBBH", idx, a, 0, (1 << 4) | 2, 0, 1 if a < base + tsz else 2))
     symtab = b"".join(syms)
 
     ehsize, phsize, shsize = 52, 32, 40
@@ -112,12 +121,13 @@ def build_elf(h, text, data, seed_addrs):
 
     ph = [
         struct.pack("<8I", 1, text_off, base, base, tsz, tsz, 5, 0x10),           # R X
-        struct.pack("<8I", 1, data_off, base + tsz, base + tsz, dsz, dsz + bsz, 6, 0x10),  # R W
+        # R W X: os ctors ficam no data (ver seeds)
+        struct.pack("<8I", 1, data_off, base + tsz, base + tsz, dsz, dsz + bsz, 7, 0x10),
     ]
     sh = [
         b"\0" * shsize,
         struct.pack("<10I", sh_name(".text"), 1, 6, base, text_off, tsz, 0, 0, 16, 0),
-        struct.pack("<10I", sh_name(".data"), 1, 3, base + tsz, data_off, dsz, 0, 0, 16, 0),
+        struct.pack("<10I", sh_name(".data"), 1, 7, base + tsz, data_off, dsz, 0, 0, 16, 0),
         struct.pack("<10I", sh_name(".bss"), 8, 3, base + tsz + dsz, data_off + dsz, bsz, 0, 0, 16, 0),
         struct.pack("<10I", sh_name(".symtab"), 2, 0, 0, sym_off, len(symtab), 5, 1, 4, 16),
         struct.pack("<10I", sh_name(".strtab"), 3, 0, 0, str_off, len(strtab), 0, 0, 1, 0),

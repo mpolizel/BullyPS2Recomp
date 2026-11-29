@@ -21,12 +21,12 @@ untracked_stubs = [
 skip = []
 
 [ghidra_export]
-function_count = 9
+function_count = 10
 code_label_count = 6
-csv_record_count = 15
+csv_record_count = 16
 stub_count = 0
 untracked_stub_count = 0
 skip_count = 0
-uncategorized_count = 9
+uncategorized_count = 10
 runtime_call_name_count = 667
 runtime_call_source = "embedded_ps2_call_list_snapshot"

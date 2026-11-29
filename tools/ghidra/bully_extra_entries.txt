@@ -2158,3 +2158,8 @@
 0x0053E6F0 subhour
 0x0053E718 AdjustTime
 0x0053E7B0 sceScfGetLocalTimefromRTC
+0x00100220 syscall stub (li v1,0x23) referenced by address
+0x0011E3C0 handler trampoline referenced by address
+0x0011E5FC handler trampoline referenced by address
+0x0014ECE0 jr ra/move v0,a0; address built across a jump delay slot (indirect call during loading)
+0x00477AB0 jr ra leaf referenced by address

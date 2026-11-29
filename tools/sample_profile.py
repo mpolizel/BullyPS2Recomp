@@ -114,6 +114,8 @@ def main():
     ap.add_argument("--seconds", type=float, default=20)
     ap.add_argument("--rate", type=int, default=1000)
     ap.add_argument("--top", type=int, default=40)
+    ap.add_argument("--stacks", action="store_true",
+                    help="caminha a pilha (StackWalk64) e agrega as cadeias de funcoes do jogo (FUN_/entry_/ovl_)")
     a = ap.parse_args()
 
     pid = find_pid(a.process)
@@ -127,6 +129,8 @@ def main():
     base = (ctypes.addressof(ctx) + 15) & ~15
     ctypes.c_uint32.from_address(base + 0x30).value = CONTEXT_CONTROL
 
+    if a.stacks:
+        return stacks_mode(a, pid, hproc, tid, hthr, sym)
     rips = collections.Counter()
     end = time.perf_counter() + a.seconds
     period = 1.0 / a.rate
@@ -146,6 +150,61 @@ def main():
     print(f"pid {pid} thread {tid}: {samples} amostras em {a.seconds:.0f} s")
     for name, n in funcs.most_common(a.top):
         print(f"{100.0 * n / max(1, samples):6.2f}%  {n:6d}  {name}")
+
+
+GUEST_PREFIXES = ("FUN_", "entry_", "ovl_", "thunk_")
+
+
+def stacks_mode(a, pid, hproc, tid, hthr, sym):
+    CONTEXT_FULL = 0x10000B
+    ctx = (ctypes.c_byte * (1232 + 16))()
+    base = (ctypes.addressof(ctx) + 15) & ~15
+    frame = (ctypes.c_byte * 512)()
+    walk = dbghelp.StackWalk64
+    walk.argtypes = [wt.DWORD, wt.HANDLE, wt.HANDLE, ctypes.c_void_p, ctypes.c_void_p,
+                     ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    fta = ctypes.cast(dbghelp.SymFunctionTableAccess64, ctypes.c_void_p)
+    gmb = ctypes.cast(dbghelp.SymGetModuleBase64, ctypes.c_void_p)
+    chains = collections.Counter()
+    self_guest = collections.Counter()
+    end = time.perf_counter() + a.seconds
+    samples = 0
+    while time.perf_counter() < end:
+        if k32.SuspendThread(hthr) == 0xFFFFFFFF:
+            continue
+        try:
+            ctypes.c_uint32.from_address(base + 0x30).value = CONTEXT_FULL
+            if not k32.GetThreadContext(hthr, ctypes.c_void_p(base)):
+                continue
+            ctypes.memset(frame, 0, 512)
+            fb = ctypes.addressof(frame)
+            for off, reg in ((0, 0xF8), (32, 0xA0), (48, 0x98)):
+                ctypes.c_uint64.from_address(fb + off).value = ctypes.c_uint64.from_address(base + reg).value
+                ctypes.c_uint32.from_address(fb + off + 12).value = 3  # AddrModeFlat
+            pcs = []
+            for _ in range(96):
+                if not walk(0x8664, hproc, hthr, fb, base, None, fta, gmb, None):
+                    break
+                pc = ctypes.c_uint64.from_address(fb).value
+                if pc == 0:
+                    break
+                pcs.append(pc)
+        finally:
+            k32.ResumeThread(hthr)
+        samples += 1
+        names = [sym.name(pc).split("_0x")[0] for pc in pcs]
+        guest = [n for n in names if n.startswith(GUEST_PREFIXES)]
+        if guest:
+            self_guest[guest[0]] += 1
+            chains[" <- ".join(guest[:12])] += 1
+        time.sleep(1.0 / a.rate)
+    print(f"pid {pid} thread {tid}: {samples} amostras (pilha) em {a.seconds:.0f} s")
+    print("== funcao do jogo mais interna")
+    for n, c in self_guest.most_common(a.top):
+        print(f"{100.0 * c / max(1, samples):6.2f}%  {n}")
+    print("== cadeias (mais interna <- chamadores)")
+    for n, c in chains.most_common(a.top):
+        print(f"{100.0 * c / max(1, samples):6.2f}%  {n}")
 
 
 if __name__ == "__main__":
