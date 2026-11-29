@@ -1960,12 +1960,39 @@ index 1823a39..1ebb5d9 100644
                  return fmt::format("ctx->cop0_entryhi = GPR_U32(ctx, {}) & 0xC00000FF;", rt);
              case COP0_REG_COMPARE:
 diff --git a/ps2xRecomp/src/lib/mmi_translation_helpers.cpp b/ps2xRecomp/src/lib/mmi_translation_helpers.cpp
-index aa2c32f..100f604 100644
+index aa2c32f..6cdde5d 100644
 --- a/ps2xRecomp/src/lib/mmi_translation_helpers.cpp
 +++ b/ps2xRecomp/src/lib/mmi_translation_helpers.cpp
-@@ -145,7 +145,8 @@ namespace ps2recomp
+@@ -105,9 +105,9 @@ namespace ps2recomp
+         case MMI1_PEXTUW:
+             return fmt::format("SET_GPR_VEC(ctx, {}, PS2_PEXTUW(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
+         case MMI1_PADDUH:
+-            return fmt::format("SET_GPR_VEC(ctx, {}, _mm_add_epi16(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
++            return fmt::format("SET_GPR_VEC(ctx, {}, _mm_adds_epu16(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt); // unsigned saturation
+         case MMI1_PSUBUH:
+-            return fmt::format("SET_GPR_VEC(ctx, {}, _mm_sub_epi16(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
++            return fmt::format("SET_GPR_VEC(ctx, {}, _mm_subs_epu16(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt); // unsigned saturation
+         case MMI1_PEXTUH:
+             return fmt::format("SET_GPR_VEC(ctx, {}, PS2_PEXTUH(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
+         case MMI1_PADDUB:
+@@ -135,17 +135,19 @@ namespace ps2recomp
+         case MMI2_PMADDW:
+             return translatePMADDW(inst);
+         case MMI2_PSLLVW:
+-            return fmt::format("SET_GPR_VEC(ctx, {}, PS2_PSLLVW(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
++            // PSLLVW rd, rt, rs: words 0 and 2 of rt shifted by rs, sign-extended to 64 bits.
++            return fmt::format("{{ const __m128i v = GPR_VEC(ctx, {}), n = GPR_VEC(ctx, {}); const int32_t r0 = (int32_t)((uint32_t)_mm_cvtsi128_si32(v) << (_mm_cvtsi128_si32(n) & 31)); const int32_t r2 = (int32_t)((uint32_t)_mm_extract_epi32(v, 2) << (_mm_extract_epi32(n, 2) & 31)); SET_GPR_VEC(ctx, {}, _mm_set_epi64x((long long)r2, (long long)r0)); }}", rt, rs, rd);
+         case MMI2_PSRLVW:
+-            return fmt::format("SET_GPR_VEC(ctx, {}, PS2_PSRLVW(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
++            return fmt::format("{{ const __m128i v = GPR_VEC(ctx, {}), n = GPR_VEC(ctx, {}); const int32_t r0 = (int32_t)((uint32_t)_mm_cvtsi128_si32(v) >> (_mm_cvtsi128_si32(n) & 31)); const int32_t r2 = (int32_t)((uint32_t)_mm_extract_epi32(v, 2) >> (_mm_extract_epi32(n, 2) & 31)); SET_GPR_VEC(ctx, {}, _mm_set_epi64x((long long)r2, (long long)r0)); }}", rt, rs, rd);
+         case MMI2_PMSUBW:
+             return translatePMSUBW(inst);
+         case MMI2_PMFHI:
+-            return fmt::format("SET_GPR_U64(ctx, {}, ctx->hi);", rd);
++            return fmt::format("SET_GPR_VEC(ctx, {}, _mm_set_epi64x((long long)ctx->hi1, (long long)ctx->hi));", rd); // 128-bit HI
          case MMI2_PMFLO:
-             return fmt::format("SET_GPR_U64(ctx, {}, ctx->lo);", rd);
+-            return fmt::format("SET_GPR_U64(ctx, {}, ctx->lo);", rd);
++            return fmt::format("SET_GPR_VEC(ctx, {}, _mm_set_epi64x((long long)ctx->lo1, (long long)ctx->lo));", rd); // 128-bit LO
          case MMI2_PINTH:
 -            return fmt::format("SET_GPR_VEC(ctx, {}, PS2_PINTH(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
 +            // PINTH: halfwords rt.h0, rs.h4, rt.h1, rs.h5, ... (rs upper half interleaved with rt lower half).
@@ -1973,7 +2000,14 @@ index aa2c32f..100f604 100644
          case MMI2_PMULTW:
              return translatePMULTW(inst);
          case MMI2_PDIVW:
-@@ -199,7 +200,8 @@ namespace ps2recomp
+@@ -193,13 +195,14 @@ namespace ps2recomp
+         case MMI3_PMADDUW:
+             return translatePMADDUW(inst);
+         case MMI3_PSRAVW:
+-            return fmt::format("SET_GPR_VEC(ctx, {}, PS2_PSRAVW(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
++            return fmt::format("{{ const __m128i v = GPR_VEC(ctx, {}), n = GPR_VEC(ctx, {}); const int32_t r0 = ((int32_t)_mm_cvtsi128_si32(v) >> (_mm_cvtsi128_si32(n) & 31)); const int32_t r2 = ((int32_t)_mm_extract_epi32(v, 2) >> (_mm_extract_epi32(n, 2) & 31)); SET_GPR_VEC(ctx, {}, _mm_set_epi64x((long long)r2, (long long)r0)); }}", rt, rs, rd);
+         case MMI3_PMTHI:
+             return translatePMTHI(inst);
          case MMI3_PMTLO:
              return translatePMTLO(inst);
          case MMI3_PINTEH:
@@ -1983,7 +2017,7 @@ index aa2c32f..100f604 100644
          case MMI3_PMULTUW:
              return translatePMULTUW(inst);
          case MMI3_PDIVUW:
-@@ -454,17 +456,16 @@ namespace ps2recomp
+@@ -454,17 +457,16 @@ namespace ps2recomp
  
      std::string CodeGenerator::translatePEXEH(const Instruction &inst)
      {
@@ -2005,7 +2039,7 @@ index aa2c32f..100f604 100644
                             inst.rd, inst.rt);
      }
  
-@@ -513,15 +514,17 @@ namespace ps2recomp
+@@ -513,15 +515,17 @@ namespace ps2recomp
  
      std::string CodeGenerator::translatePEXEW(const Instruction &inst)
      {
@@ -2026,7 +2060,7 @@ index aa2c32f..100f604 100644
                             inst.rd, inst.rt);
      }
  
-@@ -560,8 +563,8 @@ namespace ps2recomp
+@@ -560,8 +564,8 @@ namespace ps2recomp
  
      std::string CodeGenerator::translatePEXCH(const Instruction &inst)
      {
@@ -2037,7 +2071,7 @@ index aa2c32f..100f604 100644
                             inst.rd, inst.rt);
      }
  
-@@ -577,8 +580,8 @@ namespace ps2recomp
+@@ -577,21 +581,21 @@ namespace ps2recomp
  
      std::string CodeGenerator::translatePEXCW(const Instruction &inst)
      {
@@ -2047,6 +2081,21 @@ index aa2c32f..100f604 100644
 +        return fmt::format("SET_GPR_VEC(ctx, {}, _mm_shuffle_epi32(GPR_VEC(ctx, {}), _MM_SHUFFLE(3,1,2,0)));",
                             inst.rd, inst.rt);
      }
+ 
+ 
+     std::string CodeGenerator::translatePMTHI(const Instruction &inst)
+     {
+-        return fmt::format("ctx->hi = GPR_U32(ctx, {});", inst.rs); // PMTHI uses standard HI/LO
++        return fmt::format("{{ const __m128i v = GPR_VEC(ctx, {}); ctx->hi = (uint64_t)_mm_cvtsi128_si64(v); ctx->hi1 = (uint64_t)_mm_extract_epi64(v, 1); }}", inst.rs); // 128-bit HI
+     }
+ 
+ 
+     std::string CodeGenerator::translatePMTLO(const Instruction &inst)
+     {
+-        return fmt::format("ctx->lo = GPR_U32(ctx, {});", inst.rs); // PMTLO uses standard HI/LO
++        return fmt::format("{{ const __m128i v = GPR_VEC(ctx, {}); ctx->lo = (uint64_t)_mm_cvtsi128_si64(v); ctx->lo1 = (uint64_t)_mm_extract_epi64(v, 1); }}", inst.rs); // 128-bit LO
+     }
+ 
  
 diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 index 509fd07..5438b36 100644
@@ -3346,17 +3395,23 @@ index ebe81e7..f082462 100644
      void log(ps2x::iop::LogLevel level, std::string_view message) override;
  
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 95f0c19..86beb7c 100644
+index 95f0c19..73d602b 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -1,3 +1,6 @@
+@@ -1,8 +1,12 @@
 +#include <iterator>
 +#include <cstdio>
 +#include <chrono>
  #include "runtime/ps2_memory.h"
  #include "runtime/ps2_address.h"
  #include "runtime/gs/gs_frontend.h"
-@@ -1326,6 +1329,32 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+ #include "ps2_log.h"
+ #include <atomic>
++extern bool g_ps2xPath3Gated;
+ #include <cstring>
+ #include <limits>
+ #include <stdexcept>
+@@ -1326,6 +1330,37 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
              const uint32_t madr = ps2DmacAddressToEe(m_ioRegisters[channelBase + 0x10]);
              const uint32_t qwc = m_ioRegisters[channelBase + 0x20];
              m_dmaStartCount.fetch_add(1, std::memory_order_relaxed);
@@ -3380,6 +3435,11 @@ index 95f0c19..86beb7c 100644
 +                                     (unsigned long long)s_counts[21]);
 +                        std::fill(std::begin(s_counts), std::end(s_counts), 0ull);
 +                        extern std::atomic<uint64_t> g_ps2xVu1Starts, g_ps2xVifDirect, g_ps2xXgkicks, g_ps2xXgkickBytes;
++                        extern std::atomic<uint64_t> g_ps2xMskPath3On, g_ps2xMskPath3Off, g_ps2xFlushA, g_ps2xPath3Eops, g_ps2xPath3Submits;
++                        std::fprintf(stderr, "[path3] mask=%llu unmask=%llu flusha=%llu submits=%llu eops=%llu\n",
++                                     (unsigned long long)g_ps2xMskPath3On.exchange(0), (unsigned long long)g_ps2xMskPath3Off.exchange(0),
++                                     (unsigned long long)g_ps2xFlushA.exchange(0), (unsigned long long)g_ps2xPath3Submits.exchange(0),
++                                     (unsigned long long)g_ps2xPath3Eops.exchange(0));
 +                        std::fprintf(stderr, "[vu1] starts=%llu direct=%llu xgkicks=%llu xgkickBytes=%llu\n",
 +                                     (unsigned long long)g_ps2xVu1Starts.exchange(0), (unsigned long long)g_ps2xVifDirect.exchange(0),
 +                                     (unsigned long long)g_ps2xXgkicks.exchange(0), (unsigned long long)g_ps2xXgkickBytes.exchange(0));
@@ -3389,8 +3449,152 @@ index 95f0c19..86beb7c 100644
  
              if (tryProcessScratchpadDma(channelBase, value) || tryStartIpuDma(channelBase, value))
              {
+@@ -2272,10 +2307,48 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
+     return causes;
+ }
+ 
++// PATH3 gating (VIF MSKPATH3). Bully kicks one GIF DMA per frame with ~190 texture uploads and toggles MSKPATH3 once
++// per upload in the VIF1 stream, so on hardware each upload lands right before the draws that use its (shared)
++// texture slot. Releasing the whole transfer at once made every draw see the last texture of each slot. Once a game
++// uses MSKPATH3, PATH3 data is queued as single GIF packets (split at EOP) and each unmask releases one of them.
++bool g_ps2xPath3Gated = false;
++bool g_ps2xPath3ReleaseOne = false;
++
++namespace
++{
++    // Splits a PATH3 byte stream into GIF packets that end with an EOP tag (a trailing partial packet stays whole).
++    void splitGifPackets(const uint8_t *data, uint32_t sizeBytes, std::vector<std::vector<uint8_t>> &out)
++    {
++        uint32_t start = 0u, off = 0u;
++        while (off + 16u <= sizeBytes)
++        {
++            uint64_t tag = 0;
++            std::memcpy(&tag, data + off, 8);
++            off += 16u;
++            const uint32_t nloop = static_cast<uint32_t>(tag & 0x7FFFu), flg = static_cast<uint32_t>((tag >> 58) & 3u);
++            uint32_t nreg = static_cast<uint32_t>((tag >> 60) & 0xFu);
++            if (nreg == 0u)
++                nreg = 16u;
++            off += flg == 0u ? nloop * nreg * 16u : flg == 1u ? ((nloop * nreg + 1u) & ~1u) * 8u : nloop * 16u;
++            if (off > sizeBytes)
++                off = sizeBytes;
++            if ((tag >> 15) & 1u)
++            {
++                out.emplace_back(data + start, data + off);
++                start = off;
++            }
++        }
++        if (start < sizeBytes)
++            out.emplace_back(data + start, data + sizeBytes);
++    }
++}
++
+ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
+ {
+     if (m_path3Masked || m_path3MaskedFifo.empty())
+         return;
++    const bool releaseOne = g_ps2xPath3ReleaseOne;
++    g_ps2xPath3ReleaseOne = false;
+ 
+     auto emit = [&](const uint8_t *packetData, uint32_t packetSize)
+     {
+@@ -2285,24 +2358,74 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
+             m_gifPacketCallback(packetData, packetSize);
+     };
+ 
+-    for (const auto &packet : m_path3MaskedFifo)
++    if (releaseOne)
+     {
++        std::vector<uint8_t> packet = std::move(m_path3MaskedFifo.front());
++        m_path3MaskedFifo.erase(m_path3MaskedFifo.begin());
+         if (packet.size() >= 16u)
+             emit(packet.data(), static_cast<uint32_t>(packet.size()));
+     }
+-    m_path3MaskedFifo.clear();
++    else
++    {
++        for (const auto &packet : m_path3MaskedFifo)
++        {
++            if (packet.size() >= 16u)
++                emit(packet.data(), static_cast<uint32_t>(packet.size()));
++        }
++        m_path3MaskedFifo.clear();
++    }
+ 
+     if (m_gifArbiter && drainImmediately)
+         m_gifArbiter->drain();
+ }
+ 
++std::atomic<uint64_t> g_ps2xPath3Eops{0}, g_ps2xPath3Submits{0};
++
+ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool drainImmediately, bool path2DirectHl)
+ {
+     if (!data || sizeBytes < 16)
+         return;
++    if (pathId == GifPathId::Path3)
++    {
++        g_ps2xPath3Submits.fetch_add(1, std::memory_order_relaxed);
++        uint32_t off = 0;
++        while (off + 16u <= sizeBytes)
++        {
++            uint64_t tag = 0;
++            std::memcpy(&tag, data + off, 8);
++            off += 16u;
++            const uint32_t nloop = static_cast<uint32_t>(tag & 0x7FFFu), flg = static_cast<uint32_t>((tag >> 58) & 3u);
++            uint32_t nreg = static_cast<uint32_t>((tag >> 60) & 0xFu);
++            if (nreg == 0u)
++                nreg = 16u;
++            if ((tag >> 15) & 1u)
++                g_ps2xPath3Eops.fetch_add(1, std::memory_order_relaxed);
++            off += flg == 0u ? nloop * nreg * 16u : flg == 1u ? ((nloop * nreg + 1u) & ~1u) * 8u : nloop * 16u;
++        }
++    }
+ 
+     if (pathId == GifPathId::Path3)
+     {
++        if (g_ps2xPath3Gated)
++        {
++            // Packets left from the previous transfer would have gone out on hardware by now.
++            if (!m_path3Masked)
++                flushMaskedPath3Packets(false);
++            else if (!m_path3MaskedFifo.empty())
++            {
++                const bool masked = m_path3Masked;
++                m_path3Masked = false;
++                flushMaskedPath3Packets(false);
++                m_path3Masked = masked;
++            }
++            splitGifPackets(data, sizeBytes, m_path3MaskedFifo);
++            if (!m_path3Masked)
++            {
++                g_ps2xPath3ReleaseOne = true;
++                flushMaskedPath3Packets(drainImmediately);
++            }
++            return;
++        }
+         if (m_path3Masked)
+         {
+             m_path3MaskedFifo.emplace_back(data, data + sizeBytes);
+@@ -2360,7 +2483,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
+     static constexpr uint32_t D_STAT = 0x1000E010u;
+     static constexpr uint32_t D_CTRL = 0x1000E000u;
+ 
+-    if (!m_rdram || !m_gsVRAM || m_path3Masked)
++    if (!m_rdram || !m_gsVRAM || m_path3Masked || g_ps2xPath3Gated)
+         return false;
+     if (m_gifArbiter && !m_gifArbiter->empty())
+         return false;
+@@ -2556,7 +2679,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
+     static constexpr uint32_t D_STAT = 0x1000E010u;
+     static constexpr uint32_t D_CTRL = 0x1000E000u;
+ 
+-    if (!m_rdram || !m_gsVRAM || m_path3Masked)
++    if (!m_rdram || !m_gsVRAM || m_path3Masked || g_ps2xPath3Gated)
+         return false;
+     if (m_gifArbiter && !m_gifArbiter->empty())
+         return false;
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..d2e3daa 100644
+index e60e0ba..df2bd2c 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,4 @@
@@ -3398,7 +3602,17 @@ index e60e0ba..d2e3daa 100644
  #include "ps2_runtime.h"
  #include "ps2_log.h"
  #include "ps2_stubs.h"
-@@ -30,6 +31,7 @@
+@@ -6,6 +7,9 @@
+ #include "ps2_runtime_macros.h"
+ #include "runtime/gs/gs_frontend.h"
+ #include "runtime/gs/gs_cpu_backend.h"
++#include "runtime/gs/ps2_gs_memory.h"
++#include "runtime/gs/ps2_gs_psmt8.h"
++#include "runtime/gs/ps2_gs_psmt4.h"
+ #include "runtime/ee_scheduler.h"
+ #include "ThreadNaming.h"
+ #include "Kernel/Stubs/Audio.h"
+@@ -30,6 +34,7 @@
  #include <thread>
  #include <unordered_map>
  #include <sstream>
@@ -3406,7 +3620,7 @@ index e60e0ba..d2e3daa 100644
  
  namespace ps2_stubs
  {
-@@ -94,7 +96,16 @@ namespace
+@@ -94,7 +99,16 @@ namespace
      constexpr uint32_t kGuestHeapDefaultBase = 0x00100000u;
      constexpr uint32_t kGuestHeapDefaultAlignment = 16u;
      constexpr uint32_t kGuestHeapSafetyPad = 0x1000u;
@@ -3424,7 +3638,7 @@ index e60e0ba..d2e3daa 100644
  
      constexpr uint32_t COP0_CAUSE_EXCCODE_MASK = 0x0000007Cu;
      constexpr uint32_t COP0_CAUSE_BD = 0x80000000u;
-@@ -582,8 +593,8 @@ PS2Runtime::PS2Runtime()
+@@ -582,8 +596,8 @@ PS2Runtime::PS2Runtime()
      m_guestHeapLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
      m_guestHeapSuggestedBase = kGuestHeapDefaultBase;
      m_guestHeapConfigured = false;
@@ -3435,9 +3649,84 @@ index e60e0ba..d2e3daa 100644
  }
  
  void PS2Runtime::setDebugUiCallbacks(DebugUiCallback initCallback,
-@@ -752,7 +763,54 @@ bool PS2Runtime::syncCoreSubsystems()
-     m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
-                                     { m_gs.processGIFPacket(data, size); });
+@@ -749,10 +763,127 @@ bool PS2Runtime::syncCoreSubsystems()
+     }
+ 
+     m_gs.init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
+-    m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
+-                                    { m_gs.processGIFPacket(data, size); });
++    m_gifArbiter.setProcessPacketFn([this, gsVram](const uint8_t *data, uint32_t size)
++                                    {
++                                        // PS2X_GIF_DUMP=<file>,<skipPackets>: every GIF packet the GS receives (all paths, in
++                                        // order) as u32 size + bytes, up to 64 MB. See tools/gs_draws.py.
++                                        static FILE *gifDump = nullptr;
++                                        static uint64_t gifSkip = 0, gifBytes = 0;
++                                        static bool gifInit = false;
++                                        if (!gifInit)
++                                        {
++                                            gifInit = true;
++                                            if (const char *spec = std::getenv("PS2X_GIF_DUMP"))
++                                            {
++                                                std::string s(spec);
++                                                const size_t comma = s.find(',');
++                                                if (comma != std::string::npos)
++                                                {
++                                                    gifSkip = std::strtoull(s.c_str() + comma + 1, nullptr, 10);
++                                                    s.resize(comma);
++                                                }
++                                                gifDump = std::fopen(s.c_str(), "wb");
++                                            }
++                                        }
++                                        if (gifDump)
++                                        {
++                                            if (gifSkip > 0)
++                                                --gifSkip;
++                                            else if (gifBytes < (64ull << 20))
++                                            {
++                                                std::fwrite(&size, 4, 1, gifDump);
++                                                std::fwrite(data, 1, size, gifDump);
++                                                gifBytes += size + 4u;
++                                            }
++                                            else
++                                            {
++                                                std::fclose(gifDump);
++                                                gifDump = nullptr;
++                                                // With PS2X_GS_ASYNC=0 the GS has drawn everything above: save its VRAM.
++                                                if (const char *spec = std::getenv("PS2X_GIF_DUMP"))
++                                                {
++                                                    std::string s(spec);
++                                                    s = s.substr(0, s.find(',')) + ".vram";
++                                                    if (FILE *v = std::fopen(s.c_str(), "wb"))
++                                                    {
++                                                        std::fwrite(gsVram, 1, PS2_GS_VRAM_SIZE, v);
++                                                        std::fclose(v);
++                                                    }
++                                                    // Self-test: the backend's texture read (GSMem) against the write-side
++                                                    // swizzle (GSPSMT8/GSPSMT4) on the live VRAM.
++                                                    uint64_t checked = 0, bad8 = 0, bad4 = 0;
++                                                    GSMem::TexturePageCache cache;
++                                                    cache.Invalidate();
++                                                    for (uint32_t bp = 0x3500; bp < 0x3f00; bp += 0x20)
++                                                        for (uint32_t bw : {1u, 2u, 4u})
++                                                            for (uint32_t y = 0; y < 128; ++y)
++                                                                for (uint32_t x = 0; x < 128; ++x)
++                                                                {
++                                                                    ++checked;
++                                                                    const uint32_t r8 = gsVram[GSPSMT8::addrPSMT8(bp, bw, x, y) & (PS2_GS_VRAM_SIZE - 1u)];
++                                                                    if (GSMem::ReadTexture(cache, gsVram, GS_PSM_T8, bp, bw, x, y) != r8)
++                                                                        ++bad8;
++                                                                    const uint32_t n = GSPSMT4::addrPSMT4(bp, bw, x, y) & (PS2_GS_VRAM_SIZE * 2u - 1u);
++                                                                    const uint32_t r4 = (gsVram[n >> 1] >> ((n & 1u) * 4u)) & 0xFu;
++                                                                    if (GSMem::ReadTexture(cache, gsVram, GS_PSM_T4, bp, bw, x, y) != r4)
++                                                                        ++bad4;
++                                                                }
++                                                    std::fprintf(stderr, "[texread-selftest] checked=%llu badT8=%llu badT4=%llu\n",
++                                                                 (unsigned long long)checked, (unsigned long long)bad8, (unsigned long long)bad4);
++                                                }
++                                            }
++                                        }
++                                        m_gs.processGIFPacket(data, size);
++                                    });
      m_memory.setGifArbiter(&m_gifArbiter);
 -    m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
 +    auto snapVu1 = [this](uint32_t startPC, uint32_t top, uint32_t itop)
@@ -3491,7 +3780,7 @@ index e60e0ba..d2e3daa 100644
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -763,6 +821,7 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -763,6 +894,7 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -3499,7 +3788,7 @@ index e60e0ba..d2e3daa 100644
                                       m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                     m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
                                                     m_gs, &m_memory, startPC, top, itop, 65536);
-@@ -770,7 +829,7 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -770,7 +902,7 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_vpu_stat & ~0x0600u) |
                                           (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
                                           (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
@@ -3508,7 +3797,7 @@ index e60e0ba..d2e3daa 100644
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -781,6 +840,7 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -781,6 +913,7 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -3516,7 +3805,7 @@ index e60e0ba..d2e3daa 100644
                                       m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                    m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
                                                    m_gs, &m_memory, top, itop, 65536);
-@@ -806,6 +866,9 @@ bool PS2Runtime::initialize(const char *title)
+@@ -806,6 +939,9 @@ bool PS2Runtime::initialize(const char *title)
              std::cerr << "Failed to initialize PS2 memory" << std::endl;
              return false;
          }
@@ -3526,7 +3815,7 @@ index e60e0ba..d2e3daa 100644
  
          if (!syncCoreSubsystems())
          {
-@@ -1056,8 +1119,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1056,8 +1192,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
      {
          std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
          const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
@@ -3538,7 +3827,7 @@ index e60e0ba..d2e3daa 100644
      }
  
      LoadedModule module;
-@@ -1193,10 +1257,88 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
+@@ -1193,10 +1330,88 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
      return replaceFunction(address, func);
  }
  
@@ -3628,7 +3917,7 @@ index e60e0ba..d2e3daa 100644
  }
  
  const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
-@@ -1221,6 +1363,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
+@@ -1221,6 +1436,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
  PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
  {
      pushDispatchPc(address);
@@ -3671,7 +3960,7 @@ index e60e0ba..d2e3daa 100644
  
      uint32_t slot = 0u;
      if (generatedFunctionTableSlot(address, slot))
-@@ -1232,6 +1410,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
+@@ -1232,6 +1483,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
          }
      }
  
@@ -3686,7 +3975,7 @@ index e60e0ba..d2e3daa 100644
      std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
                << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
                << " tableEnd=0x" << g_ps2RecompiledFunctionTableEnd
-@@ -2486,6 +2672,11 @@ void PS2Runtime::run()
+@@ -2486,6 +2745,11 @@ void PS2Runtime::run()
      std::thread gameThread([&]()
                             {
          ThreadNaming::SetCurrentThreadName("GameThread");
@@ -3698,7 +3987,7 @@ index e60e0ba..d2e3daa 100644
          try
          {
              m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
-@@ -2537,6 +2728,8 @@ void PS2Runtime::run()
+@@ -2537,6 +2801,8 @@ void PS2Runtime::run()
                                                 << " vif=" << curVif
                                                 << std::endl);
  
@@ -3707,7 +3996,7 @@ index e60e0ba..d2e3daa 100644
              }
          });
          uint32_t presentWidth = FB_WIDTH;
-@@ -2547,11 +2740,15 @@ void PS2Runtime::run()
+@@ -2547,11 +2813,15 @@ void PS2Runtime::run()
          ClearBackground(BLACK);
          const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
          const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
@@ -3726,10 +4015,10 @@ index e60e0ba..d2e3daa 100644
          const Rectangle dstRect{
              (screenWidth - dstWidth) * 0.5f,
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-index f872edd..3b71d74 100644
+index f872edd..654b6d8 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-@@ -1,7 +1,12 @@
+@@ -1,7 +1,13 @@
  // Based on Blackline Interactive implementation
  #include "runtime/ps2_memory.h"
 +#include <atomic>
@@ -3738,11 +4027,36 @@ index f872edd..3b71d74 100644
 +// PS2X_DMA_STATS counters (printed by ps2_memory.cpp): VU1 program starts, VIF1 DIRECT packets,
 +// finished XGKICKs (ps2_vu1_core.cpp) and their bytes.
 +std::atomic<uint64_t> g_ps2xVu1Starts{0}, g_ps2xVifDirect{0}, g_ps2xXgkicks{0}, g_ps2xXgkickBytes{0};
++std::atomic<uint64_t> g_ps2xMskPath3On{0}, g_ps2xMskPath3Off{0}, g_ps2xFlushA{0};
 +
  enum VIFCmd : uint8_t
  {
      VIF_NOP = 0x00,
-@@ -416,6 +421,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -386,8 +392,14 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+             // VIF command docs: MSKPATH3 uses IMMEDIATE bit 15.
+             const bool wasMasked = m_path3Masked;
+             m_path3Masked = (imm & 0x8000u) != 0u;
++            (m_path3Masked ? g_ps2xMskPath3On : g_ps2xMskPath3Off).fetch_add(1, std::memory_order_relaxed);
++            extern bool g_ps2xPath3Gated, g_ps2xPath3ReleaseOne;
++            g_ps2xPath3Gated = true;
+             if (wasMasked && !m_path3Masked)
++            {
++                g_ps2xPath3ReleaseOne = true; // one GIF packet per unmask (see ps2_memory.cpp)
+                 flushMaskedPath3Packets();
++            }
+             continue;
+         }
+         else if (opcode == VIF_MARK)
+@@ -398,6 +410,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+         }
+         else if (opcode == VIF_FLUSHE || opcode == VIF_FLUSH || opcode == VIF_FLUSHA)
+         {
++            if (opcode == VIF_FLUSHA)
++                g_ps2xFlushA.fetch_add(1, std::memory_order_relaxed);
+             continue;
+         }
+         else if (opcode == VIF_MSCAL || opcode == VIF_MSCALF)
+@@ -416,6 +430,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                  vif1_regs.tops = (vif1_regs.base + vif1_regs.ofst) & 0x3FFu;
              vif1_regs.stat ^= (1u << 7); // toggle DBF
  
@@ -3750,7 +4064,7 @@ index f872edd..3b71d74 100644
              if (m_vu1MscalCallback)
                  m_vu1MscalCallback(startPC, runTop, runItop);
              continue;
-@@ -434,6 +440,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -434,6 +449,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                  vif1_regs.tops = (vif1_regs.base + vif1_regs.ofst) & 0x3FFu;
              vif1_regs.stat ^= (1u << 7); // toggle DBF
  
@@ -3758,7 +4072,7 @@ index f872edd..3b71d74 100644
              if (m_vu1MscntCallback)
                  m_vu1MscntCallback(runTop, runItop);
              continue;
-@@ -486,6 +493,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -486,6 +502,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              continue;
          }
          else if (opcode == VIF_DIRECT || opcode == VIF_DIRECTHL)
@@ -3767,6 +4081,27 @@ index f872edd..3b71d74 100644
          {
              uint32_t qwCount = imm;
              if (qwCount == 0)
+@@ -697,13 +715,15 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+                     }
+                     else if (vl == 3u && vn == 3u)
+                     {
+-                        // V4-5: packed color-like format in a single 16-bit value.
++                        // V4-5: RGBA 5:5:5:1 in 16 bits, expanded like the hardware (and PCSX2): each 5-bit
++                        // component << 3 and the alpha bit << 7. Without the shifts Bully's prelit vertex
++                        // colours came out ~8x too dark (28 instead of 224, alpha 1 instead of 0x80).
+                         uint16_t packed = 0;
+                         std::memcpy(&packed, srcVec, sizeof(packed));
+-                        decompressed[0] = packed & 0x1Fu;
+-                        decompressed[1] = (packed >> 5) & 0x1Fu;
+-                        decompressed[2] = (packed >> 10) & 0x1Fu;
+-                        decompressed[3] = (packed >> 15) & 0x01u;
++                        decompressed[0] = (packed & 0x1Fu) << 3;
++                        decompressed[1] = ((packed >> 5) & 0x1Fu) << 3;
++                        decompressed[2] = ((packed >> 10) & 0x1Fu) << 3;
++                        decompressed[3] = ((packed >> 15) & 0x01u) << 7;
+                     }
+                     else
+                     {
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 index f19e281..4899075 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp

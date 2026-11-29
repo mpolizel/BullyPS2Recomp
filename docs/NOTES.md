@@ -326,3 +326,31 @@ despacho no runtime conforme o overlay residente.
      FUN_001313d0 le o SS). VCLIP com bits +/- trocados; VDIV por zero da +-FLT_MAX.
 - run124: cutscene com carro, Jimmy e a mae, portao da escola e "Welcome to Bullworth". Falta: chao/predios (o
   mundo), texturas desbotadas, velocidade.
+
+## Texturas de lixo na cutscene (run125-129) - em investigacao
+- A cutscene de verdade (Jimmy sozinho no portao, como no PCSX2 aos ~160 s) so chega aos ~600 s no nosso (mais lento).
+  Antes disso o nosso mostra o mundo visto de cima durante o "Welcome to Bullworth", onde o PCSX2 mostra tela preta
+  (fade/tela de carregamento nao cobre a cena) - problema separado, anotado.
+- Predios SAO desenhados, com textura errada (manchas rosa/ciano), personagens com textura ruidosa.
+- PS2X_GIF_DUMP=<arq>,<skip> grava todos os pacotes GIF que chegam ao GS (+ <arq>.vram ao fechar, com PS2X_GS_ASYNC=0,
+  e um autoteste [texread-selftest]). tools/gs_draws.py lista draws/uploads; tools/gs_vram_model.py replica os
+  uploads e decodifica uma textura (T8/T4 + CLUT) em PNG; tools/gs_vram_check.py compara a VRAM do runtime com o modelo.
+- Descartado: dados das texturas no EE (162/174 uploads identicos byte a byte a RAM do PCSX2 no mesmo ponto),
+  upload/swizzle (VRAM do runtime == modelo em 585 mil bytes), leitura de texel T8/T4 (autoteste 0 erros em 3,9 mi),
+  cache de pagina/threads do GS (PS2X_GS_ASYNC=0 PS2X_GS_THREADS=1 igual), CLD/CSM1, mipmap (MXL=0).
+- Pistas abertas: cor de vertice muito baixa (ex. RGBA 10,10,8 -> textura quase preta em modulate) = iluminacao no
+  VU1/EE; UVs com vertices (0,0) no meio de strips; comparar com um GS dump do PCSX2 da mesma cena.
+- Corrigidos de passagem (nao usados pelo Bully): PSLLVW/PSRLVW/PSRAVW (operandos e lanes), PADDUH/PSUBUH (saturacao),
+  PMFHI/PMFLO/PMTHI/PMTLO (128 bits).
+- RESOLVIDO (run130-134):
+  1) Cores de vertice ~8x escuras: VIF UNPACK V4-5 (RGBA 5:5:5:1) nao expandia (<<3 por componente, alfa <<7).
+     ps2_vif1_interpreter.cpp. Cores pre-iluminadas dos predios vinham 28 em vez de 224, alfa 1 em vez de 0x80.
+  2) Texturas trocadas: o jogo manda ~190 uploads de textura por frame numa unica DMA do GIF (PATH3) e alterna
+     MSKPATH3 uma vez por upload no stream do VIF1 (o slot de textura e compartilhado). O runtime soltava a DMA
+     inteira no primeiro unmask -> cada draw via a ultima textura do slot. Agora (ps2_memory.cpp, sem mexer no PCH):
+     depois do primeiro MSKPATH3 o PATH3 vira fila de pacotes GIF (corte no EOP) e cada unmask solta UM pacote;
+     sobras sao soltas no proximo envio ou reset do VIF. Os atalhos tryProcessNativeGif* ficam desligados nesse modo.
+  - Diagnostico que achou: tools/gs_draw_textures.py (textura de cada draw), comparacao do atlas no EE com o PCSX2
+    (identico) e o padrao U377/D1806 de tools/gs_draws.py; PS2X_DMA_STATS agora imprime [path3] mask/unmask/eops.
+  - run134: cutscene igual ao PCSX2 (Jimmy, mae, portao, predio com tijolos, iluminacao). Falta: velocidade (~600 s
+    para chegar onde o PCSX2 chega em ~160 s) e a fase do "Welcome" mostrando o mundo em vez de tela preta.
