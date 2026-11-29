@@ -108,6 +108,37 @@ class Symbolizer:
         return n
 
 
+def named_thread(pid, name):
+    k32.GetThreadDescription.argtypes = [wt.HANDLE, ctypes.POINTER(ctypes.c_wchar_p)]
+    for tid in threads_of(pid):
+        h = k32.OpenThread(THREAD_ALL, False, tid)
+        if not h:
+            continue
+        desc = ctypes.c_wchar_p()
+        k32.GetThreadDescription(h, ctypes.byref(desc))
+        if (desc.value or "") == name:
+            return tid, h
+        k32.CloseHandle(h)
+    sys.exit(f"thread {name} nao encontrada")
+
+
+def threads_mode(pid, seconds):
+    k32.GetThreadDescription.argtypes = [wt.HANDLE, ctypes.POINTER(ctypes.c_wchar_p)]
+    hs = {}
+    for tid in threads_of(pid):
+        h = k32.OpenThread(THREAD_ALL, False, tid)
+        if h:
+            hs[tid] = (h, thread_cpu(h))
+    time.sleep(seconds)
+    rows = []
+    for tid, (h, before) in hs.items():
+        name = ctypes.c_wchar_p()
+        k32.GetThreadDescription(h, ctypes.byref(name))
+        rows.append(((thread_cpu(h) - before) / (seconds * 1e7) * 100.0, tid, name.value or ""))
+    for pct, tid, name in sorted(rows, reverse=True)[:16]:
+        print(f"{pct:6.1f}%  {tid:6}  {name}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--process", default="ps2EntryRunner.exe")
@@ -116,13 +147,18 @@ def main():
     ap.add_argument("--top", type=int, default=40)
     ap.add_argument("--stacks", action="store_true",
                     help="caminha a pilha (StackWalk64) e agrega as cadeias de funcoes do jogo (FUN_/entry_/ovl_)")
+    ap.add_argument("--hoststacks", default="", help="com --stacks: agrega as cadeias de funcoes do runtime das amostras cuja funcao mais interna contem este texto (* = todas)")
+    ap.add_argument("--name", default="", help="amostra a thread com este nome (GetThreadDescription) em vez da mais ocupada")
+    ap.add_argument("--threads", action="store_true", help="so lista o uso de CPU por thread (com nome) e sai")
     a = ap.parse_args()
 
     pid = find_pid(a.process)
+    if a.threads and pid:
+        return threads_mode(pid, a.seconds)
     if not pid:
         sys.exit(f"{a.process} nao esta rodando")
     hproc = k32.OpenProcess(PROCESS_ALL, False, pid)
-    tid, hthr = busiest_thread(pid)
+    tid, hthr = busiest_thread(pid) if not a.name else named_thread(pid, a.name)
     sym = Symbolizer(hproc)
 
     ctx = (ctypes.c_byte * (1232 + 16))()
@@ -193,6 +229,12 @@ def stacks_mode(a, pid, hproc, tid, hthr, sym):
             k32.ResumeThread(hthr)
         samples += 1
         names = [sym.name(pc).split("_0x")[0] for pc in pcs]
+        if a.hoststacks:
+            if names and (a.hoststacks == "*" or a.hoststacks in names[0]):
+                host = [n for n in names if not n.startswith(GUEST_PREFIXES)][:10]
+                chains[" <- ".join(host)] += 1
+            time.sleep(1.0 / a.rate)
+            continue
         guest = [n for n in names if n.startswith(GUEST_PREFIXES)]
         if guest:
             self_guest[guest[0]] += 1

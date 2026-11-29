@@ -18,5 +18,6 @@ while [ $t -lt "$SECS" ] && kill -0 $PID 2>/dev/null; do
   powershell -NoProfile -ExecutionPolicy Bypass -File "$ROOT/tools/capture_window.ps1" \
     "$ROOT/runs/shots/${NAME}_${t}s.png" > /dev/null 2>&1
 done
-kill $PID 2>/dev/null; taskkill //F //IM ps2EntryRunner.exe > /dev/null 2>&1
+# only this run's process: a global taskkill also killed runs started meanwhile by other scripts
+WPID=$(cat /proc/$PID/winpid 2>/dev/null); kill $PID 2>/dev/null; [ -n "$WPID" ] && taskkill //F //PID $WPID > /dev/null 2>&1
 echo "run $NAME: ${t}s, log runs/$NAME.log, $(ls "$ROOT/runs/shots/${NAME}_"*.png 2>/dev/null | wc -l) capturas"

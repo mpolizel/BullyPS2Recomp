@@ -119,8 +119,11 @@ def main():
     ap.add_argument("--count", type=int, default=200)
     ap.add_argument("--regs", action="store_true")
     ap.add_argument("--data", help="qword range a:b (hex) of VU1 data to print as floats")
+    ap.add_argument("--code", action="store_true", help="the file is a raw 16 KB code image (PS2X_VU1_PROGRAMS)")
     a = ap.parse_args()
     raw = open(a.snap, "rb").read()
+    if a.code:
+        raw = bytes(12 + 512 + 64 + 28) + raw + bytes(16384)
     start_pc, top, itop = struct.unpack_from("<3I", raw, 0)
     off = 12
     vf = [struct.unpack_from("<4f", raw, off + i * 16) for i in range(32)]

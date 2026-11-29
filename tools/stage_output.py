@@ -102,8 +102,8 @@ def main():
 
     removed = 0
     for name in os.listdir(RUNNER):
-        # ovl_* (overlays) e bully_* (codigo proprio) vem de tools/stage_overlays.py
-        if name.endswith(".cpp") and name not in wanted and not name.startswith(("ovl_", "bully_")):
+        # ovl_* (overlays) e bully_* (codigo proprio) vem de tools/stage_overlays.py; vu1img_* de tools/vu1_recomp.py
+        if name.endswith(".cpp") and name not in wanted and not name.startswith(("ovl_", "bully_", "vu1img_")):
             os.remove(os.path.join(RUNNER, name))
             removed += 1
     print(f"staged: {changed} alterados, {unchanged} iguais, {removed} removidos; "

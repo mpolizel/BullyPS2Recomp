@@ -354,3 +354,75 @@ despacho no runtime conforme o overlay residente.
     (identico) e o padrao U377/D1806 de tools/gs_draws.py; PS2X_DMA_STATS agora imprime [path3] mask/unmask/eops.
   - run134: cutscene igual ao PCSX2 (Jimmy, mae, portao, predio com tijolos, iluminacao). Falta: velocidade (~600 s
     para chegar onde o PCSX2 chega em ~160 s) e a fase do "Welcome" mostrando o mundo em vez de tela preta.
+
+## Velocidade na cutscene (run135-149)
+- PS2X_PERF_LOG: 2 vblanks/s na fase 3D (o PS2 faz 60). PS2X_DMA_STATS agora mostra [vu1cost] (ciclos/pares de
+  instrucao do VU1) e [ioread] (leituras de GIF_STAT/VIF1_STAT/CHCR) - e da fflush (o log se perdia no taskkill).
+- O "87% em FUN_00232988" (despachante de DMA do RenderWare) e o trabalho sincrono que roda dentro do kick do DMA:
+  VIF1 -> interpretador do VU1 -> GS. Nao e espera em registrador (so ~17 leituras de GIF_STAT a cada 5 s).
+- Volume: ~4,6 mi ciclos de VU1 por quadro (~1400 programas, ~1800 XGKICKs); o interpretador fazia ~5 mi pares/s
+  (~190 ns por par). Para 30 qps precisaria de ~7 ns por par -> so com recompilador/JIT de microcodigo do VU1.
+- Otimizacoes do interpretador (ps2_vu1_core.cpp, sem mexer no ps2_vu1.h que esta no PCH - estado extra numa tabela
+  lateral por instancia): commit dos pipelines so nos slots ocupados (bitmask) e so quando algo vence; stalls
+  (XGKICK) avancados em bloco ate o proximo vencimento; caminho rapido do resultado FMAC/sticky quando o expoente
+  esta longe das bordas; vuNormalizeOperand inline (ps2_vu1_detail.h). Resultado: 2,0 -> 3,2 vblanks/s, imagem igual.
+
+## Recompilador de microcodigo do VU1 (run150-156)
+- PS2X_VU1_PROGRAMS=<dir> grava cada imagem de codigo do VU1 (16 KB, hash FNV-1a) e soma ciclos por (imagem, pc de
+  entrada). Bully usa so 4 imagens; uma (mundo/predios) tem 88,5% dos ciclos, a de skinning 10,8%.
+- tools/vu1_recomp.py <src/runner> runs/vu1code/*.bin gera src/runner/vu1img_<hash>.cpp + vu1img_registry.cpp
+  (derivado de dados do jogo: fica no runner, fora do repo; stage_output.py preserva vu1img_*). Suporte em
+  ps2xRuntime/src/lib/vu/vu1_recomp.h: registradores escritos na hora, mas cada leitura espera os mesmos ciclos de
+  prontidao do interpretador; Q, pipeline de flags (4 ciclos) e XGKICK (1 qword/2 ciclos, copia progressiva) com
+  ciclos reais; quirk do branch que le o VI antigo depois de IALU/LQI/SQI/MTIR. Aritmetica portada 1:1.
+- VU1Interpreter::run usa a versao recompilada quando o hash da memoria de codigo bate (PS2X_VU1_RECOMP=0 desliga).
+  PS2X_VU1_RECOMP_CHECK=1 roda as duas e compara registradores, flags, Q/I, memoria do VU e pacotes PATH1:
+  180 mil programas, 0 diferencas. Os vu1img_* compilam com /O2 /Ob2 (CMakeLists: arquivos gigantes usam /O1).
+- Velocidade na fase 3D: 3,2 -> ~6 vblanks/s (2,0 no inicio desta frente). Imagem conferida na cutscene.
+- Proximo: o codigo gerado ainda paga checagem de prontidao, arrays de prontidao e contexto em memoria por par;
+  dentro de um bloco basico quase tudo e calculavel na geracao (cyc local, stalls estaticos). E o GS: ~12% de espera.
+- Regerar quando mudar o jogo/overlay: rodar com PS2X_VU1_PROGRAMS, depois tools/vu1_recomp.py.
+- Patch: arquivos NOVOS do PS2Recomp precisam de `git -C PS2Recomp add -N <arquivo>` antes de gerar o patch
+  (`git diff` ignora nao rastreados). iso9660_image.h faltava no patch desde a fase do ISO; agora entra.
+- Otimizacoes do codigo gerado (run157-161), sempre conferidas com PS2X_VU1_RECOMP_CHECK (0 diferencas):
+  ciclo em variavel local; analise estatica de stall por bloco basico (so checa leituras de registrador escrito
+  ha menos de `latencia` pares no bloco, ou nos 3 primeiros pares do bloco); rotulos/dispatch so nos alvos reais
+  (alvos de branch, retorno de BAL, entrada apos E-bit, constantes iaddiu vi,vi0 para JR); commitDue so onde se le
+  Q/flags ou ha FDIV; fmac especializado por (op, dest) mas FORA de linha (inline em ~700 pares por imagem estoura o
+  cache de instrucoes: 6,4 -> 5,6 -> 4,6 vps; fora de linha: 7,2).
+- /fp:fast em todo o projeto deixava o compilador fundir a*b+c em FMA: o VU arredonda produto e soma separados.
+  ps2_vu1_*.cpp e vu1_recomp.h agora usam float_control(precise) + fp_contract(off) (o interpretador tambem
+  dependia disso: os resultados mudavam com o inlining).
+- Medir: comparar guest_vps na MESMA janela de vsync (o quanto o jogo anda em 260 s e dominado pelo video).
+  Fase 3D (vsync ~8200-8500): interpretador 2,0 -> 3,2 (otimizado) -> 7,2 (recompilado).
+- Proximo gargalo: rasterizador do GS (threads do GS em DrawSprite/SampleTextureAxes/DrawTriangle; a thread do jogo
+  espera ~50%). tools/sample_profile.py --threads lista CPU por thread.
+- "Queda" intermitente no video (saida 1 sem mensagem) era o proprio tools/run_and_capture.sh: o taskkill global no
+  fim matava execucoes iniciadas por outro script. Agora so mata o seu processo. Ficou em main.cpp um
+  SetUnhandledExceptionFilter ([crash] codigo/endereco/modulo+offset; PS2X_CRASH_DUMP=<arq.dmp> grava minidump).
+- Divisao atual (fase 3D, run165-167): GameThread 78% (VU1 recompilado ~50% dela, espera ~17%), GSThread 67% (56%
+  ocioso), 8 workers de raster ~12% cada. Toda a espera da thread do jogo acontece dentro do kick de DMA
+  (FUN_00232988 -> VIF1 -> VU1 -> GS): provavel espera do backend do GS a cada upload de textura (slots
+  compartilhados, um upload por grupo de draws). Proxima frente: concorrencia do GS (snapshot de textura em vez de
+  esperar, distribuicao para os workers).
+
+## GS: fila de comandos (run168-173)
+- tools/sample_profile.py --stacks --hoststacks <texto> agrega a cadeia de funcoes do runtime (ex.: das esperas);
+  --name <thread> escolhe a thread. A espera da GameThread era GSCpuBackend::Enqueue (fila cheia) a partir de
+  vertexKick: kMaxQueuedCommands=2048, mas um quadro 3D do Bully tem ~70 mil primitivas. Com 32768 a thread do jogo
+  quase nao espera (2,8%) e a fase 3D foi de 7,2 para 8,4-8,8 vblanks/s.
+- PS2X_GS_STATS (fase 3D): flushes/s transfer~475 + textureFlush~271 (upload de textura em slot compartilhado) e
+  idle~4000; a GSThread fica ~57% ociosa, entao o GS nao limita agora. GameThread ~91%: VU1 recompilado ~65%.
+- Proximo salto no VU1: gerar com registradores VF em __m128 locais (4 lanes de uma vez) e escrever o estado so nas
+  saidas/chamadas; o resto (fila de flags, bkReg, prontidao) da ganhos de 5-10% cada.
+- Pergunta do debugger (Threads): sao as threads do PS2 (EE de um nucleo so); uma roda e as outras ficam dormant/
+  waiting, como no console. O paralelismo no PC e GS + 8 workers + IOP + audio.
+- VU1 recompilado com SSE (fmacv __vectorcall fora de linha, caminho escalar so para lanes fora de 2..253) e uma
+  funcao por bloco basico: o programa inteiro numa funcao fazia o MSVC reservar ~900 KB de pilha (0xC00000FD);
+  /STACK:16MB no ps2EntryRunner por seguranca. Fase 3D: 7,2 -> ~12,5 vps.
+- GS: a thread do GS (94% ocupada) desenhava ~400 primitivas/s "sozinha" (sem os workers). Motivos, vistos com o
+  log [gsalone] (PS2X_GS_STATS=1): (1) spans de frame/depth calculados com o scissor (ate 2047x2047): o span do Z
+  dava a volta na VRAM e "tocava" o frame; (2) depth contado mesmo com ZMSK=1 e ZTST=ALWAYS; (3) textura contada
+  inteira (1024x1024) em vez dos texels amostrados. Agora: spans pela caixa da primitiva, depth so se lido
+  (GEQUAL/GREATER) ou escrito, textura pela caixa UV/STQ dos vertices (+1 texel; REPEAT so se longe da borda).
+  alone 400 -> 110/s (os que sobram leem o proprio frame, ex. blur), fase 3D ~12,5 -> 17,6 vps (run186).
