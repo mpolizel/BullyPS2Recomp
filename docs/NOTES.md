@@ -437,3 +437,24 @@ despacho no runtime conforme o overlay residente.
     inteira. IOP: iequals sem std::tolower (locale). serviceIpuDma guarda o ponteiro do CHCR.
   - Fase 3D: 17,6 -> 20,4 vps (run194); VU1 conferido: 320k execucoes, 0 diferencas (run195).
   - Proximo grande ganho: rasterizar o GS na GPU (hoje o GS desenha na CPU; a thread do GS volta a ~98%).
+
+## GS na GPU (paraLLEl-GS)
+
+- paraLLEl-GS (Arntzen-Software/parallel-gs, LGPLv3+): emulacao do GS em compute shaders Vulkan, recebe os pacotes
+  GIF crus, mantem a VRAM de 4 MB e tem SSAA 2x-16x. Checkout FORA do repo: C:\Users\mpoli\projetos\tools\parallel-gs
+  (git clone + checkout_submodules.sh). Compila com MSVC; roda na RTX 5070.
+- Build: cmake -DPS2X_PARALLEL_GS_DIR=C:/Users/mpoli/projetos/tools/parallel-gs (fica no cache do build-nolto).
+  O CMake fixa CMAKE_MSVC_RUNTIME_LIBRARY em /MD antes do add_subdirectory (paraLLEl-GS forca /MT).
+- Ligar: PS2X_GS=gpu (sem isso, rasterizador de CPU como antes; se o Vulkan falhar, volta para a CPU).
+- ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp: GSRasterBackend que ignora o trabalho ja interpretado pelo frontend e
+  recebe tudo cru via GSRawSink (gs_gpu_backend.h): GS::processGIFPacket e GS::writeRegister repassam; os atalhos
+  nativos de DMA (tryProcessNativeGif*) se desligam enquanto ha sink. O frontend continua interpretando (CSR,
+  SIGNAL/FINISH etc.). Present: registradores privilegiados -> vsync() -> copia da imagem RGBA8 para a CPU.
+  SMODE1 fica 0 (SetGsCrt e emulado em alto nivel): assume NTSC (CMOD=2, LC=32), senao vsync() nao devolve imagem.
+- NAO mexer em gs_backend.h / gs_frontend.h / ps2_runtime.h / ps2_memory.h: sao incluidos por todo src/runner e
+  recompilam tudo (~40 min). Por isso o sink fica em gs_gpu_backend.h e o estado em statics nos .cpp.
+- PS2X_GS_GPU_DEBUG=<prefixo>: loga pacotes/bytes/VRAM a cada 300 frames e grava cada 1200o frame em <prefixo><n>.ppm.
+- Primeiro resultado (run203): imagem correta (filme de abertura e cutscene 3D iguais a CPU), fase 3D ~22,4 vps
+  (CPU: 20,4): o limite agora e a thread do jogo (VU1, frontend), nao o GS.
+- Janela branca em 2026-11-30 ~00h: ate um programa raylib minimo pintando vermelho saia branco (PrintWindow e
+  CopyFromScreen). Estado da maquina/monitor, nao do codigo; conferir a janela de novo com o usuario presente.
