@@ -6796,10 +6796,10 @@ index 6974254..104fd5f 100644
      // Upper opcode decoding (bits 5:0 of upper word)
 diff --git a/ps2xRuntime/src/lib/vu/vu1_recomp.h b/ps2xRuntime/src/lib/vu/vu1_recomp.h
 new file mode 100644
-index 0000000..caa7006
+index 0000000..73e8cf9
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/vu/vu1_recomp.h
-@@ -0,0 +1,726 @@
+@@ -0,0 +1,744 @@
 +// VU1 microcode recompiled to C++ (see tools/vu1_recomp.py). Generated programs run on a Vu1Rc context and
 +// reproduce VU1Interpreter exactly: register writes land immediately but every read stalls on the same
 +// per-register ready cycles, while Q, the flag pipeline and XGKICK keep real cycle timing. Arithmetic below is
@@ -6850,6 +6850,9 @@ index 0000000..caa7006
 +    Flag flags[16] = {};
 +    uint32_t flagHead = 0, flagCount = 0;
 +    uint64_t nextDue = UINT64_MAX;
++    // Status bits (current | sticky) of FMACs whose flag entry the generator dropped: their MAC/status are
++    // overwritten by the next FMAC before anything reads them, so only the sticky part survives, folded into it.
++    uint32_t foldSticky = 0;
 +    uint32_t workingClip = 0;
 +
 +    // XGKICK (PATH1): one qword every 2 cycles from VU memory, first credit at the issue cycle.
@@ -7134,7 +7137,7 @@ index 0000000..caa7006
 +    // its MAC/STATUS flag entry, as execUpper + applyFmacDest/applyFmacDestAcc do. `b` is the second operand per
 +    // lane (broadcast, q or i already expanded), already normalized. productSum ops pass the product's operands.
 +    // Out of line on purpose: inlined into ~700 FMAC pairs per image it bloats the program past the I-cache.
-+    template <Op op, uint8_t dest>
++    template <Op op, uint8_t dest, bool keepFlags = true>
 +    __declspec(noinline) void fmac(Vu1Rc &c, const float a[4], const float b[4], const float acc[4], float out[4])
 +    {
 +        constexpr bool flagsNeeded = true;
@@ -7214,10 +7217,16 @@ index 0000000..caa7006
 +            if (f & 8u) mac |= static_cast<uint32_t>(l) << 12;
 +            status |= f;
 +        }
++        if constexpr (!keepFlags)
++        {
++            c.foldSticky |= status | sticky;
++            return;
++        }
 +        Vu1Rc::Flag &e = pushFlag(c);
 +        e.mac = mac;
 +        e.status = status;
-+        e.sticky = sticky;
++        e.sticky = sticky | c.foldSticky;
++        c.foldSticky = 0u;
 +        e.kinds = 1u | 2u;
 +    }
 +
@@ -7255,14 +7264,14 @@ index 0000000..caa7006
 +    }
 +
 +    // Edge lanes: the scalar fmac, out of line (its arrays inlined into every pair overflowed the stack).
-+    template <Op op, uint8_t dest>
++    template <Op op, uint8_t dest, bool keepFlags = true>
 +    __declspec(noinline) __m128 __vectorcall fmacvSlow(Vu1Rc &c, __m128 a, __m128 b, __m128 acc)
 +    {
 +        alignas(16) float A[4], B[4], C[4], R[4] = {};
 +        _mm_store_ps(A, a);
 +        _mm_store_ps(B, b);
 +        _mm_store_ps(C, acc);
-+        fmac<op, dest>(c, A, B, C, R);
++        fmac<op, dest, keepFlags>(c, A, B, C, R);
 +        return _mm_load_ps(R);
 +    }
 +
@@ -7270,7 +7279,7 @@ index 0000000..caa7006
 +    // is away from the edges; otherwise it runs the scalar one.
 +    // Out of line with __vectorcall (operands in XMM registers): inlined into ~1500 pairs MSVC kept separate stack
 +    // temporaries for every copy and the generated program overflowed the thread stack.
-+    template <Op op, uint8_t dest>
++    template <Op op, uint8_t dest, bool keepFlags = true>
 +    __declspec(noinline) __m128 __vectorcall fmacv(Vu1Rc &c, __m128 a, __m128 b, __m128 acc)
 +    {
 +        static_assert(op == Op::Add || op == Op::Sub || op == Op::Mul || op == Op::Madd || op == Op::Msub, "SSE fmac");
@@ -7319,15 +7328,24 @@ index 0000000..caa7006
 +            }
 +            zeroLanes = edge & rZero & exact;
 +            if ((edge & ~zeroLanes) != 0 || (prodEdge & ~zeroProd) != 0)
-+                return fmacvSlow<op, dest>(c, a, b, acc);
++                return fmacvSlow<op, dest, keepFlags>(c, a, b, acc);
 +        }
 +        auto toMac = [](int m) { return static_cast<uint32_t>(((m & 1) << 3) | ((m & 2) << 1) | ((m & 4) >> 1) | ((m & 8) >> 3)); };
 +        const int sm = _mm_movemask_ps(r) & dm;
++        const uint32_t status = (sm ? 0x2u : 0u) | (zeroLanes ? 0x1u : 0u);
++        uint32_t sticky = 0u;
++        if constexpr (op == Op::Madd || op == Op::Msub)
++            sticky = ((_mm_movemask_ps(prod) & dm) ? 0x2u : 0u) | (zeroProd ? 0x1u : 0u);
++        if constexpr (!keepFlags)
++        {
++            c.foldSticky |= status | sticky;
++            return r;
++        }
 +        Vu1Rc::Flag &e = pushFlag(c);
 +        e.mac = (toMac(sm) << 4) | toMac(zeroLanes);
-+        e.status = (sm ? 0x2u : 0u) | (zeroLanes ? 0x1u : 0u);
-+        if constexpr (op == Op::Madd || op == Op::Msub)
-+            e.sticky = ((_mm_movemask_ps(prod) & dm) ? 0x2u : 0u) | (zeroProd ? 0x1u : 0u);
++        e.status = status;
++        e.sticky = sticky | c.foldSticky;
++        c.foldSticky = 0u;
 +        e.kinds = 1u | 2u;
 +        return r;
 +    }

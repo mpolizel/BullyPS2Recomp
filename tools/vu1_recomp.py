@@ -54,6 +54,7 @@ class Gen:
     def __init__(self, code):
         self.code = code
         self.flags_needed = True
+        self.noflag = set()  # pcs whose FMAC flag entry is dropped (see compute_noflag)
 
     # ---------------- upper ----------------
     def upper(self, p, out):
@@ -90,7 +91,8 @@ class Gen:
             if "st.q" in b_vec:
                 p.reads_q = True
             acc_vec = "vu1rc::nv(st.acc)" if need_acc else "_mm_setzero_ps()"
-            out.append(f"            _mm_store_ps(R, vu1rc::fmacv<vu1rc::Op::{kind}, {dest}>(c, vu1rc::nv(st.vf[{fs}]), {b_vec}, {acc_vec}));")
+            nf = ", false" if p.pc in self.noflag else ""
+            out.append(f"            _mm_store_ps(R, vu1rc::fmacv<vu1rc::Op::{kind}, {dest}{nf}>(c, vu1rc::nv(st.vf[{fs}]), {b_vec}, {acc_vec}));")
 
         fmac_ops = {0: "Add", 1: "Sub", 2: "Madd", 3: "Msub", 6: "Mul"}
         if op < 0x1C and (op >> 2) in fmac_ops:  # bc forms (MAX/MINI handled below)
@@ -134,7 +136,7 @@ class Gen:
                 p.acc_read |= dest
             if kind == "OpMsub":
                 operands("st.vf[%d][k]" % fs, "st.vf[%d][k]" % ft, True, 0xE | dest)
-                out.append(f"            vu1rc::fmac<vu1rc::Op::{kind}, {dest}>(c, A, B, C, R);")
+                out.append(f"            vu1rc::fmac<vu1rc::Op::{kind}, {dest}{', false' if p.pc in self.noflag else ''}>(c, A, B, C, R);")
             else:
                 vfmac(kind, "vu1rc::nv(st.vf[%d])" % ft, kind in ("Madd", "Msub"))
             return ("vf", fd, dest, 4)
@@ -176,7 +178,7 @@ class Gen:
                     p.acc_read |= dest
                 if kind == "OpMula":
                     operands("st.vf[%d][k]" % fs, "st.vf[%d][k]" % ft, False, 0xE | dest)
-                    out.append(f"            vu1rc::fmac<vu1rc::Op::{kind}, {dest}>(c, A, B, C, R);")
+                    out.append(f"            vu1rc::fmac<vu1rc::Op::{kind}, {dest}{', false' if p.pc in self.noflag else ''}>(c, A, B, C, R);")
                 else:
                     vfmac(kind, "vu1rc::nv(st.vf[%d])" % ft, kind in ("Madd", "Msub"))
                 return ("acc", 0, dest, 1)
@@ -537,10 +539,67 @@ class Gen:
                     targets.add(imm15 * 8)
         return targets
 
+    def classify(self, pc):
+        """(pushes a MAC/STATUS flag entry, reads MAC, ends the straight line (branch), E-bit) for the pair at pc."""
+        p = self.pair_at(pc)
+        tmp = []
+        saved, self.noflag = self.noflag, set()
+        try:
+            self.upper(p, tmp)
+        except Exception:
+            tmp = []
+        self.noflag = saved
+        text = "\n".join(tmp)
+        pushes = ("vu1rc::fmacv<" in text or "vu1rc::fmac<" in text) and ((p.up >> 21) & 0xF) != 0
+        reader = branch = False
+        if not p.ibit:
+            op = (p.lower >> 25) & 0x7F
+            reader = op in (0x18, 0x1A, 0x1B)  # FMEQ / FMAND / FMOR (STATUS readers and FSSET are unsupported)
+            branch = op in (0x20, 0x21, 0x24, 0x25, 0x28, 0x29, 0x2C, 0x2D, 0x2E, 0x2F)
+        return pushes, reader, branch, p.ebit
+
+    def compute_noflag(self, targets):
+        """FMACs whose flag entry nothing can observe. Along a straight line of pairs (entered only at its start), an
+        FMAC's MAC/STATUS are visible from 4 cycles after it until 4 cycles after the next FMAC; every pair takes at
+        least a cycle, so if no MAC reader sits between it and 3 pairs past the next FMAC, and that window stays on
+        the line, its entry can be dropped: the next FMAC overwrites MAC and the current STATUS bits, and its sticky
+        bits are folded into that FMAC's entry (Vu1Rc::foldSticky). A pair on several lines must qualify on all."""
+        cache = {}
+
+        def cls(pc):
+            if pc not in cache:
+                cache[pc] = self.classify(pc)
+            return cache[pc]
+
+        verdicts = {}
+        for start in sorted(targets):
+            line, pc = [], start
+            while True:
+                line.append(pc)
+                _, _, branch, ebit = cls(pc)
+                if ebit or branch:
+                    line.append((pc + 8) & 0x3FFF)  # E-bit successor or delay slot
+                    break
+                pc += 8
+                if pc >= 0x4000 or pc in targets:
+                    break
+            info = [cls(x) for x in line]
+            pushers = [i for i, f in enumerate(info) if f[0]]
+            for n, a in enumerate(pushers):
+                ok = False
+                if n + 1 < len(pushers):
+                    b = pushers[n + 1]
+                    ok = b + 3 <= len(line) - 1 and not any(info[k][1] for k in range(a + 1, b + 4))
+                verdicts.setdefault(line[a], []).append(ok)
+        self.noflag = {pc for pc, v in verdicts.items() if all(v)}
+        return len(self.noflag), len(verdicts)
+
     def generate(self, name):
         """One C++ function per basic block (small frames, cyc in a register) plus a dispatch loop. A block returns
         the next pc, 0x10000 | pc when the program ended (E-bit), or anything with c.unsupported set."""
         targets = self.block_starts()
+        dropped, fmacs = self.compute_noflag(targets)
+        print(f"{name}: flag entries dropped for {dropped} of {fmacs} FMAC pairs")
         funcs = []
         cur = None
 

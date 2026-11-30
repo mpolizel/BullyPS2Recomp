@@ -494,3 +494,9 @@ despacho no runtime conforme o overlay residente.
 - Para chegar a 60: o VU1 (thread propria) e o limite. Ideias: analise estatica no gerador para nao empurrar flags
   de FMAC que nenhum leitor ve antes de serem sobrescritas (o FIFO e ~1/4 do custo), e tirar o gif_transfer do
   paraLLEl-GS da thread do VU1.
+- Flags de FMAC mortas (gerador: compute_noflag): numa linha reta de pares (entrada so no inicio), o MAC/STATUS de
+  um FMAC e visivel de 4 ciclos depois dele ate 4 ciclos depois do proximo FMAC; se nenhum FMEQ/FMAND/FMOR cai entre
+  ele e 3 pares depois do proximo (dentro da linha), a entrada no FIFO e descartada e os bits sticky vao para a
+  proxima (Vu1Rc::foldSticky). STATUS readers e FSSET nao sao suportados pelo gerador, logo nao ha outros leitores.
+  38-65% dos FMACs por programa; exato (320k, 0 dif.); commitDueSlow 12% -> 7% da Vu1Thread; cutscene ~37,5 -> ~39 vps.
+- Vu1Thread continua em 90%: codigo gerado ~37%, commitDueSlow 7%, VIF1 4%, fmacv ~12%, paraLLEl gif ~3%.
