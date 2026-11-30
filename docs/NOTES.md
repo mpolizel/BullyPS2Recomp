@@ -479,3 +479,18 @@ despacho no runtime conforme o overlay residente.
 - O callback do MSCAL/MSCNT so escreve vpu_stat se os bits D/T mudarem (roda no worker).
 - Resultado (run220, PS2X_GS=gpu + PS2X_VU1_THREAD=1): cutscene 3D ~22,5 -> ~26,5 vps; imagem correta. O worker
   virou o caminho critico (~60% de CPU): VU1 + frontend do GS + gif_transfer do paraLLEl-GS.
+- Leituras do GS (CSR) nao esperam mais o worker: o jogo faz polling do FINISH como no hardware. Escritas nos
+  registradores de display (DISPFB/PMODE etc.) vao para a fila do worker (aplicadas depois do desenho anterior, sem
+  o EE esperar). CSR continua imediato: um write-1-to-clear atrasado comia o VSINT seguinte e o jogo caia para
+  ~9 vps (run224). Sem esperar a escrita do flip, a tela mostrava frames incompletos (sumiam as tarjas e objetos
+  piscavam; usuario viu). Fila limitada a 2048 jobs. PS2X_VU1_THREAD_CSR_SYNC=1 volta a sincronizar tudo do GS.
+- Resultado (run225): cutscene 3D ~35 vps estavel (era ~26,5), tarjas presentes, quadros consecutivos coerentes
+  (PS2X_GS_GPU_DEBUG agora grava 6 quadros seguidos a cada 1200; tools: diff entre eles).
+- Build: o build_game_profile.bat reconfigura o CMake a cada vez (~6 min de "Generating"), mesmo sem mudanca.
+- Gargalo agora (run226): Vu1Thread 90% (codigo VU1 ~34%, commitDueSlow ~12%, fmacv ~15%, VIF1+frontend+paraLLEl ~8%);
+  GameThread espera ~40%. Com GPU, o frontend so varre os tags GIF atras de SIGNAL/FINISH/LABEL (A+D) em vez de
+  montar primitivas que ninguem desenha; commitDueSlow trabalha em variaveis locais (1 store no fim).
+  Exato (320k, 0 dif.); cutscene ~35 -> ~37,5 vps (run228).
+- Para chegar a 60: o VU1 (thread propria) e o limite. Ideias: analise estatica no gerador para nao empurrar flags
+  de FMAC que nenhum leitor ve antes de serem sobrescritas (o FIFO e ~1/4 do custo), e tirar o gif_transfer do
+  paraLLEl-GS da thread do VU1.
