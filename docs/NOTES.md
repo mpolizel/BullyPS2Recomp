@@ -458,3 +458,24 @@ despacho no runtime conforme o overlay residente.
   (CPU: 20,4): o limite agora e a thread do jogo (VU1, frontend), nao o GS.
 - Janela branca em 2026-11-30 ~00h: ate um programa raylib minimo pintando vermelho saia branco (PrintWindow e
   CopyFromScreen). Estado da maquina/monitor, nao do codigo; conferir a janela de novo com o usuario presente.
+- Thread do jogo no modo GPU (run212/215, cutscene 3D): VU1 ~45% (codigo gerado ~20%, commitDueSlow 8%, fmacv ~12%),
+  IOP ~13%, espera em EeScheduler::processDueDeadlines ~8%, advanceEeTimers ~4%.
+- commitQ (vu1_recomp.h): instrucoes que so leem Q / iniciam FDIV comitam so o Q (bits de status disjuntos dos do
+  FIFO de flags; com FSSET pendente cai no commit completo). Exato (320k execucoes, 0 diferencas), mas sem ganho:
+  o commitDueSlow vem das leituras de clip (FCAND/FCOR por vertice), que precisam do FIFO em ordem.
+- Proximo ganho grande provavel: rodar o VU1 em thread propria (como no hardware, em paralelo ao EE), ou o IOP.
+
+## VU1 em thread propria (PS2X_VU1_THREAD=1)
+
+- ps2_vu1_async.{h,cpp}: as transferencias DMA do VIF1 (interpretador VIF1 + microprogramas VU1 + saida PATH1/PATH2)
+  rodam num worker, em ordem. Os bytes sao copiados no kick (como o DMA leria) e o DMA e dado como completo na hora
+  (igual ao caminho sincrono). O EE espera o worker (sync) so antes de tocar GIF/VIF/FIFOs (0x10003000-0x10007000),
+  memoria VU (0x11000000-0x11010000), registradores privilegiados do GS, kick de DMA do GIF, e entradas publicas do
+  frontend do GS usadas pelas stubs. processPendingTransfers com GIF/VIF0 pendente sincroniza antes.
+- Cuidado: o scratchpad (0x7000xxxx) com & 0x1FFFFFFF cai em 0x1000xxxx; tratado como falso positivo (antes, cada
+  escrita no scratchpad esperava o VU1 e nao havia ganho nenhum).
+- PS2X_VU1_THREAD_STATS=1: conta a cada 5 s as esperas por endereco/origem. Na cutscene sobra ~12/s, todas no CSR do
+  GS (o jogo esperando o FINISH do frame), como no hardware.
+- O callback do MSCAL/MSCNT so escreve vpu_stat se os bits D/T mudarem (roda no worker).
+- Resultado (run220, PS2X_GS=gpu + PS2X_VU1_THREAD=1): cutscene 3D ~22,5 -> ~26,5 vps; imagem correta. O worker
+  virou o caminho critico (~60% de CPU): VU1 + frontend do GS + gif_transfer do paraLLEl-GS.

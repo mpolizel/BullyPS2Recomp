@@ -2545,7 +2545,7 @@ index d0fc95d..7d6d264 100644
                          inst.rd, inst.rt, inst.rt, shuffle_pattern);
                  }
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index 1d95b1f..bd417f1 100644
+index 1d95b1f..301322c 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
 @@ -384,6 +384,7 @@ add_library(ps2_runtime STATIC
@@ -2556,7 +2556,15 @@ index 1d95b1f..bd417f1 100644
      src/lib/ps2_iop_host.cpp
      src/lib/ps2_memory.cpp
      src/lib/ps2_ipu.cpp
-@@ -452,6 +453,28 @@ elseif(EXISTS "${ROOT_MAIN_CPP}")
+@@ -393,6 +394,7 @@ add_library(ps2_runtime STATIC
+     src/lib/ps2_runtime.cpp
+     src/lib/ps2_vif1_interpreter.cpp
+     src/lib/vu/ps2_vu1_core.cpp
++    src/lib/ps2_vu1_async.cpp
+     src/lib/vu/ps2_vu1_upper.cpp
+     src/lib/vu/ps2_vu1_lower.cpp
+     src/lib/games_database.cpp
+@@ -452,6 +454,28 @@ elseif(EXISTS "${ROOT_MAIN_CPP}")
      list(APPEND RUNNER_SRC_FILES "${ROOT_MAIN_CPP}")
  endif()
  
@@ -2585,7 +2593,7 @@ index 1d95b1f..bd417f1 100644
  if(PS2X_IS_ANDROID)
      add_library(ps2EntryRunner SHARED
          ${RUNNER_SRC_FILES}
-@@ -464,7 +487,42 @@ else()
+@@ -464,7 +488,42 @@ else()
      )
  endif()
  
@@ -2629,7 +2637,7 @@ index 1d95b1f..bd417f1 100644
      set_target_properties(ps2EntryRunner PROPERTIES
          UNITY_BUILD ON
          UNITY_BUILD_BATCH_SIZE "${PS2X_RUNNER_UNITY_BUILD_BATCH_SIZE}"
-@@ -509,10 +567,27 @@ target_include_directories(ps2_runtime PUBLIC
+@@ -509,10 +568,27 @@ target_include_directories(ps2_runtime PUBLIC
  )
  
  target_link_libraries(ps2_runtime PUBLIC ps2_host_backend ffmpeg ps2_iop)
@@ -2807,6 +2815,48 @@ index 09f3d9c..a940ec5 100644
  
      // Registers
      GSRegisters gs_regs;
+diff --git a/ps2xRuntime/include/runtime/ps2_vu1_async.h b/ps2xRuntime/include/runtime/ps2_vu1_async.h
+new file mode 100644
+index 0000000..324eb17
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/ps2_vu1_async.h
+@@ -0,0 +1,36 @@
++#pragma once
++
++#include <cstdint>
++#include <functional>
++
++// PS2X_VU1_THREAD=1: VIF1 DMA transfers (VIF1 interpreter, VU1 microprograms, their PATH1/PATH2 GIF output) run on a
++// worker thread, in order, while the EE goes on. The DMA is reported complete at once, as without the worker; the
++// EE waits for the worker (sync) only before it touches state the transfers produce or consume: GIF/GS, VIF1
++// registers and FIFO, VU1 memory. Kept out of the headers the generated runner files include.
++namespace Vu1Async
++{
++    bool enabled();
++    bool onWorker();
++    void enqueue(std::function<void()> job);
++    // Waits until every queued transfer has run. No-op on the worker itself or when disabled.
++    void sync();
++    // Same, recording what waited (PS2X_VU1_THREAD_STATS=1 prints the tally).
++    void syncTagged(uint32_t tag);
++
++    // Addresses whose access by the EE must see the queued transfers done.
++    inline bool addressNeedsSync(uint32_t address)
++    {
++        // Scratchpad (0x70000000) would alias the IO range once masked.
++        if ((address >> 28) == 0x7u)
++            return false;
++        const uint32_t a = address & 0x1FFFFFFFu;
++        return (a >= 0x10003000u && a < 0x10007000u) || // GIF, VIF0/VIF1 registers, VIF and GIF FIFOs
++               (a >= 0x11000000u && a < 0x11010000u) || // VU0/VU1 code and data memory
++               (a >= 0x12000000u && a < 0x12002000u);   // GS privileged registers
++    }
++    inline void syncFor(uint32_t address)
++    {
++        if (addressNeedsSync(address))
++            syncTagged(address);
++    }
++}
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 index 2ded06e..f17d624 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
@@ -3995,16 +4045,22 @@ index 010bda4..381c858 100644
      const bool valid2 = pmode.enableCrt2 && hasDisplaySetup(request.display2, displayFrame2);
      if (!valid1 && !valid2)
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-index 9281d5f..406afc1 100644
+index 9281d5f..05f5919 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,6 @@
  #include "runtime/gs/gs_frontend.h"
 +#include "runtime/gs/gs_gpu_backend.h"
++#include "runtime/ps2_vu1_async.h"
  #include "runtime/gs/gs_cpu_backend.h"
  #include "ps2_log.h"
  #include "runtime/ps2_memory.h"
-@@ -644,6 +645,8 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -640,10 +642,13 @@ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
+ 
+ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+ {
++    Vu1Async::syncTagged(0xF0000001u); // the EE side waits for queued VIF1/VU1 output (no-op on the worker)
+     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      if (!data || sizeBytes < 16 || !m_backend)
          return;
  
@@ -4013,15 +4069,70 @@ index 9281d5f..406afc1 100644
      if (tryProcessNativeImageUploadPacket(data, sizeBytes))
          return;
  
-@@ -1063,6 +1066,8 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -739,6 +744,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+ 
+ bool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+ {
++    Vu1Async::syncTagged(0xF0000002u);
+     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+     if (!data || sizeBytes < 16u || !m_backend)
+         return false;
+@@ -784,6 +790,7 @@ void GS::uploadImageNative(uint64_t bitbltbuf,
+                            const uint8_t *data,
+                            uint32_t sizeBytes)
+ {
++    Vu1Async::syncTagged(0xF0000002u);
+     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+     uploadImageNativeUnlocked(bitbltbuf, trxpos, trxreg, trxdir, data, sizeBytes);
+ }
+@@ -1062,7 +1069,10 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+ 
  void GS::writeRegister(uint8_t regAddr, uint64_t value)
  {
++    Vu1Async::syncTagged(0xF0000001u); // the EE side waits for queued VIF1/VU1 output (no-op on the worker)
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
 +    if (GSRawSink *sink = gsRawSink())
 +        sink->RawRegisterWrite(regAddr, value);
      writeRegisterUnlocked(regAddr, value);
  }
  
+@@ -1617,18 +1627,21 @@ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
+ 
+ bool GS::clearFramebufferContext(uint32_t contextIndex, uint32_t rgba)
+ {
++    Vu1Async::syncTagged(0xF0000002u);
+     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+     return m_backend && m_backend->ClearFramebuffer(m_ctx[(contextIndex != 0u) ? 1 : 0], rgba);
+ }
+ 
+ bool GS::clearActiveFramebuffer(uint32_t rgba)
+ {
++    Vu1Async::syncTagged(0xF0000002u);
+     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+     return m_backend && m_backend->ClearFramebuffer(activeContext(), rgba);
+ }
+ 
+ uint32_t GS::consumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes)
+ {
++    Vu1Async::syncTagged(0xF0000002u);
+     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+     return m_backend ? m_backend->ConsumeLocalToHostBytes(dst, maxBytes) : 0u;
+ }
+@@ -1664,12 +1677,14 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
+ 
+ uint32_t GS::ReadVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const
+ {
++    Vu1Async::syncTagged(0xF0000002u);
+     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+     return m_backend ? m_backend->ReadVram(psm, base, bw, x, y) : 0u;
+ }
+ 
+ void GS::WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value)
+ {
++    Vu1Async::syncTagged(0xF0000002u);
+     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+     if (m_backend)
+         m_backend->WriteVram(psm, base, bw, x, y, value);
 diff --git a/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp
 new file mode 100644
 index 0000000..638be15
@@ -4425,15 +4536,16 @@ index ebe81e7..f082462 100644
      void log(ps2x::iop::LogLevel level, std::string_view message) override;
  
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 95f0c19..98bfe57 100644
+index 95f0c19..2d59a4b 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -1,8 +1,13 @@
+@@ -1,8 +1,14 @@
 +#include <iterator>
 +#include <cstdio>
 +#include <chrono>
  #include "runtime/ps2_memory.h"
 +#include "runtime/gs/gs_gpu_backend.h"
++#include "runtime/ps2_vu1_async.h"
  #include "runtime/ps2_address.h"
  #include "runtime/gs/gs_frontend.h"
  #include "ps2_log.h"
@@ -4442,7 +4554,7 @@ index 95f0c19..98bfe57 100644
  #include <cstring>
  #include <limits>
  #include <stdexcept>
-@@ -358,6 +363,7 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -358,6 +364,7 @@ bool PS2Memory::initialize(size_t ramSize)
  
          // Initialize I/O registers
          m_ioRegisters.clear();
@@ -4450,7 +4562,23 @@ index 95f0c19..98bfe57 100644
  
          // Initialize GS registers
          memset(&gs_regs, 0, sizeof(gs_regs));
-@@ -746,6 +752,26 @@ uint16_t PS2Memory::read16(uint32_t address)
+@@ -682,6 +689,7 @@ int32_t PS2Memory::tlbProbe(uint32_t vpn) const
+ 
+ uint8_t PS2Memory::read8(uint32_t address)
+ {
++    Vu1Async::syncFor(address);
+     const bool scratch = isScratchpad(address);
+     uint32_t physAddr = translateAddress(address);
+ 
+@@ -713,6 +721,7 @@ uint8_t PS2Memory::read8(uint32_t address)
+ 
+ uint16_t PS2Memory::read16(uint32_t address)
+ {
++    Vu1Async::syncFor(address);
+     if (address & 1)
+     {
+         throw std::runtime_error("Unaligned 16-bit read at address: 0x" + std::to_string(address));
+@@ -746,8 +755,29 @@ uint16_t PS2Memory::read16(uint32_t address)
      return 0;
  }
  
@@ -4476,8 +4604,11 @@ index 95f0c19..98bfe57 100644
 +
  uint32_t PS2Memory::read32(uint32_t address)
  {
++    Vu1Async::syncFor(address);
      if (address & 3)
-@@ -788,7 +814,10 @@ uint32_t PS2Memory::read32(uint32_t address)
+     {
+         throw std::runtime_error("Unaligned 32-bit read at address: 0x" + std::to_string(address));
+@@ -788,7 +818,10 @@ uint32_t PS2Memory::read32(uint32_t address)
      }
      else if (isIoRegister(physAddr))
      {
@@ -4489,7 +4620,71 @@ index 95f0c19..98bfe57 100644
      }
  
      return 0;
-@@ -1326,6 +1355,45 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -796,6 +829,7 @@ uint32_t PS2Memory::read32(uint32_t address)
+ 
+ uint64_t PS2Memory::read64(uint32_t address)
+ {
++    Vu1Async::syncFor(address);
+     if (address & 7)
+     {
+         throw std::runtime_error("Unaligned 64-bit read at address: 0x" + std::to_string(address));
+@@ -851,6 +885,7 @@ uint64_t PS2Memory::read64(uint32_t address)
+ 
+ __m128i PS2Memory::read128(uint32_t address)
+ {
++    Vu1Async::syncFor(address);
+     if (address & 15)
+     {
+         throw std::runtime_error("Unaligned 128-bit read at address: 0x" + std::to_string(address));
+@@ -892,6 +927,7 @@ __m128i PS2Memory::read128(uint32_t address)
+ 
+ void PS2Memory::write8(uint32_t address, uint8_t value)
+ {
++    Vu1Async::syncFor(address);
+     const bool scratch = isScratchpad(address);
+     uint32_t physAddr = translateAddress(address);
+ 
+@@ -931,6 +967,7 @@ void PS2Memory::write8(uint32_t address, uint8_t value)
+ 
+ void PS2Memory::write16(uint32_t address, uint16_t value)
+ {
++    Vu1Async::syncFor(address);
+     if (address & 1)
+     {
+         throw std::runtime_error("Unaligned 16-bit write at address: 0x" + std::to_string(address));
+@@ -973,6 +1010,7 @@ void PS2Memory::write16(uint32_t address, uint16_t value)
+ 
+ void PS2Memory::write32(uint32_t address, uint32_t value)
+ {
++    Vu1Async::syncFor(address);
+     if (address & 3)
+     {
+         throw std::runtime_error("Unaligned 32-bit write at address: 0x" + std::to_string(address));
+@@ -1033,6 +1071,7 @@ void PS2Memory::write32(uint32_t address, uint32_t value)
+ 
+ void PS2Memory::write64(uint32_t address, uint64_t value)
+ {
++    Vu1Async::syncFor(address);
+     if (address & 7)
+     {
+         throw std::runtime_error("Unaligned 64-bit write at address: 0x" + std::to_string(address));
+@@ -1089,6 +1128,7 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
+ 
+ void PS2Memory::write128(uint32_t address, __m128i value)
+ {
++    Vu1Async::syncFor(address);
+     if (address & 15)
+     {
+         throw std::runtime_error("Unaligned 128-bit write at address: 0x" + std::to_string(address));
+@@ -1158,6 +1198,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+ 
+ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+ {
++    Vu1Async::syncFor(address);
+     size_t timerIndex = 0u;
+     uint32_t timerOffset = 0u;
+     if (decodeEeTimerRegister(address, timerIndex, timerOffset))
+@@ -1326,6 +1367,45 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
              const uint32_t madr = ps2DmacAddressToEe(m_ioRegisters[channelBase + 0x10]);
              const uint32_t qwc = m_ioRegisters[channelBase + 0x20];
              m_dmaStartCount.fetch_add(1, std::memory_order_relaxed);
@@ -4535,7 +4730,7 @@ index 95f0c19..98bfe57 100644
  
              if (tryProcessScratchpadDma(channelBase, value) || tryStartIpuDma(channelBase, value))
              {
-@@ -1964,8 +2032,9 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
+@@ -1964,8 +2044,9 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
  void PS2Memory::serviceIpuDma()
  {
      static constexpr uint32_t kFromIpu = 0x1000B000u;
@@ -4547,7 +4742,93 @@ index 95f0c19..98bfe57 100644
          return;
      uint32_t &madr = m_ioRegisters[kFromIpu + 0x10u];
      uint32_t &qwc = m_ioRegisters[kFromIpu + 0x20u];
-@@ -2272,10 +2341,48 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
+@@ -2015,6 +2096,85 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
+ 
+ void PS2Memory::processPendingTransfers()
+ {
++    if (Vu1Async::enabled() && !Vu1Async::onWorker())
++    {
++        if (m_pendingGifTransfers.empty() && m_pendingVif0Transfers.empty() && !m_pendingVif1Transfers.empty())
++        {
++            // The transfers' bytes are taken now, as the DMA would read them, and processed on the worker in
++            // order (see ps2_vu1_async.h); the DMA is reported complete at once, as on the synchronous path.
++            std::vector<std::vector<uint8_t>> payloads;
++            payloads.reserve(m_pendingVif1Transfers.size());
++            for (auto &p : m_pendingVif1Transfers)
++            {
++                if (!p.chainData.empty())
++                {
++                    payloads.push_back(std::move(p.chainData));
++                    continue;
++                }
++                if (p.qwc == 0)
++                    continue;
++                uint32_t srcPhys = 0;
++                try
++                {
++                    srcPhys = translateAddress(p.srcAddr);
++                }
++                catch (const std::exception &)
++                {
++                    continue;
++                }
++                const uint64_t bytes64 = static_cast<uint64_t>(p.qwc) * 16ull;
++                const uint32_t sizeBytes = (bytes64 > 0xFFFFFFFFull) ? 0xFFFFFFFFu : static_cast<uint32_t>(bytes64);
++                const uint8_t *base = p.fromScratchpad ? m_scratchpad : m_rdram;
++                const uint32_t limit = p.fromScratchpad ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
++                std::vector<uint8_t> bytes;
++                bytes.reserve(sizeBytes);
++                uint32_t left = sizeBytes;
++                while (left > 0u)
++                {
++                    if (srcPhys >= limit)
++                        srcPhys = 0u;
++                    const uint32_t chunk = std::min(left, limit - srcPhys);
++                    if (chunk == 0u)
++                        break;
++                    bytes.insert(bytes.end(), base + srcPhys, base + srcPhys + chunk);
++                    left -= chunk;
++                    srcPhys += chunk;
++                }
++                payloads.push_back(std::move(bytes));
++            }
++            m_pendingVif1Transfers.clear();
++
++            Vu1Async::enqueue([this, payloads = std::move(payloads)]()
++            {
++                for (const auto &bytes : payloads)
++                    if (!bytes.empty())
++                        processVIF1Data(bytes.data(), static_cast<uint32_t>(bytes.size()));
++                if (m_gifArbiter)
++                    m_gifArbiter->drain();
++            });
++
++            static constexpr uint32_t VIF1_CHANNEL = 0x10009000;
++            static constexpr uint32_t D_STAT = 0x1000E010u;
++            if (m_stalledDrainChannel != VIF1_CHANNEL)
++            {
++                uint32_t dstat = m_ioRegisters.count(D_STAT) ? m_ioRegisters[D_STAT] : 0u;
++                dstat |= (1u << 1u);
++                const uint32_t status = dstat & 0x3FFu;
++                const uint32_t mask = (dstat >> 16) & 0x3FFu;
++                if ((status & mask) != 0u)
++                    dstat |= (1u << 31);
++                else
++                    dstat &= ~(1u << 31);
++                m_ioRegisters[D_STAT] = dstat;
++                queueCompletedDmacCause(1u);
++                m_ioRegisters[VIF1_CHANNEL + 0x00] &= ~0x100u;
++                m_ioRegisters[VIF1_CHANNEL + 0x20] = 0;
++            }
++            return;
++        }
++        // Anything else orders against the VIF1 output already queued (PATH3 against PATH1/PATH2, GS state).
++        Vu1Async::syncTagged(0xF0000004u);
++    }
+     const bool hadGif = !m_pendingGifTransfers.empty();
+     uint32_t observedGifQwc = 0u;
+     for (const auto &transfer : m_pendingGifTransfers)
+@@ -2272,10 +2432,48 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
      return causes;
  }
  
@@ -4596,7 +4877,7 @@ index 95f0c19..98bfe57 100644
  
      auto emit = [&](const uint8_t *packetData, uint32_t packetSize)
      {
-@@ -2285,24 +2392,74 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
+@@ -2285,24 +2483,74 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
              m_gifPacketCallback(packetData, packetSize);
      };
  
@@ -4673,7 +4954,7 @@ index 95f0c19..98bfe57 100644
          if (m_path3Masked)
          {
              m_path3MaskedFifo.emplace_back(data, data + sizeBytes);
-@@ -2360,7 +2517,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
+@@ -2360,7 +2608,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
      static constexpr uint32_t D_STAT = 0x1000E010u;
      static constexpr uint32_t D_CTRL = 0x1000E000u;
  
@@ -4682,7 +4963,7 @@ index 95f0c19..98bfe57 100644
          return false;
      if (m_gifArbiter && !m_gifArbiter->empty())
          return false;
-@@ -2556,7 +2713,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
+@@ -2556,7 +2804,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
      static constexpr uint32_t D_STAT = 0x1000E010u;
      static constexpr uint32_t D_CTRL = 0x1000E000u;
  
@@ -4691,8 +4972,16 @@ index 95f0c19..98bfe57 100644
          return false;
      if (m_gifArbiter && !m_gifArbiter->empty())
          return false;
+@@ -2639,6 +2887,7 @@ int PS2Memory::pollDmaRegisters()
+ 
+ uint32_t PS2Memory::readIORegister(uint32_t address)
+ {
++    Vu1Async::syncFor(address);
+     size_t timerIndex = 0u;
+     uint32_t timerOffset = 0u;
+     if (decodeEeTimerRegister(address, timerIndex, timerOffset))
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..af449d7 100644
+index e60e0ba..0904f02 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,4 @@
@@ -4700,18 +4989,19 @@ index e60e0ba..af449d7 100644
  #include "ps2_runtime.h"
  #include "ps2_log.h"
  #include "ps2_stubs.h"
-@@ -6,6 +7,10 @@
+@@ -6,6 +7,11 @@
  #include "ps2_runtime_macros.h"
  #include "runtime/gs/gs_frontend.h"
  #include "runtime/gs/gs_cpu_backend.h"
 +#include "runtime/gs/gs_gpu_backend.h"
++#include "runtime/ps2_vu1_async.h"
 +#include "runtime/gs/ps2_gs_memory.h"
 +#include "runtime/gs/ps2_gs_psmt8.h"
 +#include "runtime/gs/ps2_gs_psmt4.h"
  #include "runtime/ee_scheduler.h"
  #include "ThreadNaming.h"
  #include "Kernel/Stubs/Audio.h"
-@@ -30,6 +35,7 @@
+@@ -30,6 +36,7 @@
  #include <thread>
  #include <unordered_map>
  #include <sstream>
@@ -4719,7 +5009,7 @@ index e60e0ba..af449d7 100644
  
  namespace ps2_stubs
  {
-@@ -41,6 +47,8 @@ namespace ps2_stubs
+@@ -41,6 +48,8 @@ namespace ps2_stubs
  #define EM_MIPS 8            // MIPS architecture
  #define PT_LOAD 1            // Loadable segment
  
@@ -4728,7 +5018,7 @@ index e60e0ba..af449d7 100644
  static constexpr int FB_WIDTH = 640;
  static constexpr int FB_HEIGHT = 512;
  static constexpr int DEFAULT_DISPLAY_HEIGHT = 448;
-@@ -94,7 +102,16 @@ namespace
+@@ -94,7 +103,16 @@ namespace
      constexpr uint32_t kGuestHeapDefaultBase = 0x00100000u;
      constexpr uint32_t kGuestHeapDefaultAlignment = 16u;
      constexpr uint32_t kGuestHeapSafetyPad = 0x1000u;
@@ -4746,7 +5036,7 @@ index e60e0ba..af449d7 100644
  
      constexpr uint32_t COP0_CAUSE_EXCCODE_MASK = 0x0000007Cu;
      constexpr uint32_t COP0_CAUSE_BD = 0x80000000u;
-@@ -582,8 +599,8 @@ PS2Runtime::PS2Runtime()
+@@ -582,8 +600,8 @@ PS2Runtime::PS2Runtime()
      m_guestHeapLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
      m_guestHeapSuggestedBase = kGuestHeapDefaultBase;
      m_guestHeapConfigured = false;
@@ -4757,7 +5047,7 @@ index e60e0ba..af449d7 100644
  }
  
  void PS2Runtime::setDebugUiCallbacks(DebugUiCallback initCallback,
-@@ -749,10 +766,127 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -749,10 +767,127 @@ bool PS2Runtime::syncCoreSubsystems()
      }
  
      m_gs.init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
@@ -4888,7 +5178,7 @@ index e60e0ba..af449d7 100644
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -763,6 +897,7 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -763,14 +898,19 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -4896,16 +5186,24 @@ index e60e0ba..af449d7 100644
                                       m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                     m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
                                                     m_gs, &m_memory, startPC, top, itop, 65536);
-@@ -770,7 +905,7 @@ bool PS2Runtime::syncCoreSubsystems()
-                                          (cpuContext->vu0_vpu_stat & ~0x0600u) |
-                                          (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
-                                          (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
+-                                     cpuContext->vu0_vpu_stat =
+-                                         (cpuContext->vu0_vpu_stat & ~0x0600u) |
+-                                         (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
+-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
 -    m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
++                                     {
++                                         // Written only on a change: with PS2X_VU1_THREAD this runs on the VU1
++                                         // worker while the EE owns the context.
++                                         const uint32_t dt = (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
++                                                             (m_vu1.state().stoppedByT ? 0x0400u : 0u);
++                                         if ((cpuContext->vu0_vpu_stat & 0x0600u) != dt)
++                                             cpuContext->vu0_vpu_stat = (cpuContext->vu0_vpu_stat & ~0x0600u) | dt;
++                                     } });
 +    m_memory.setVu1MscntCallback([this, snapVu1](uint32_t top, uint32_t itop)
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -781,6 +916,7 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -781,13 +921,18 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -4913,7 +5211,22 @@ index e60e0ba..af449d7 100644
                                       m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                    m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
                                                    m_gs, &m_memory, top, itop, 65536);
-@@ -806,12 +942,26 @@ bool PS2Runtime::initialize(const char *title)
+-                                     cpuContext->vu0_vpu_stat =
+-                                         (cpuContext->vu0_vpu_stat & ~0x0600u) |
+-                                         (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
+-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
++                                     {
++                                         // Written only on a change: with PS2X_VU1_THREAD this runs on the VU1
++                                         // worker while the EE owns the context.
++                                         const uint32_t dt = (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
++                                                             (m_vu1.state().stoppedByT ? 0x0400u : 0u);
++                                         if ((cpuContext->vu0_vpu_stat & 0x0600u) != dt)
++                                             cpuContext->vu0_vpu_stat = (cpuContext->vu0_vpu_stat & ~0x0600u) | dt;
++                                     } });
+     resetIop();
+     m_vu0.reset();
+     m_vu1.reset();
+@@ -806,12 +951,26 @@ bool PS2Runtime::initialize(const char *title)
              std::cerr << "Failed to initialize PS2 memory" << std::endl;
              return false;
          }
@@ -4940,7 +5253,7 @@ index e60e0ba..af449d7 100644
  #if defined(PLATFORM_VITA)
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
  #else
-@@ -1056,8 +1206,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1056,8 +1215,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
      {
          std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
          const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
@@ -4952,7 +5265,7 @@ index e60e0ba..af449d7 100644
      }
  
      LoadedModule module;
-@@ -1193,10 +1344,88 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
+@@ -1193,10 +1353,88 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
      return replaceFunction(address, func);
  }
  
@@ -5042,7 +5355,7 @@ index e60e0ba..af449d7 100644
  }
  
  const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
-@@ -1221,6 +1450,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
+@@ -1221,6 +1459,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
  PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
  {
      pushDispatchPc(address);
@@ -5085,7 +5398,7 @@ index e60e0ba..af449d7 100644
  
      uint32_t slot = 0u;
      if (generatedFunctionTableSlot(address, slot))
-@@ -1232,6 +1497,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
+@@ -1232,6 +1506,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
          }
      }
  
@@ -5100,7 +5413,16 @@ index e60e0ba..af449d7 100644
      std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
                << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
                << " tableEnd=0x" << g_ps2RecompiledFunctionTableEnd
-@@ -2472,6 +2745,7 @@ void PS2Runtime::run()
+@@ -2259,6 +2541,8 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
+                                          uint32_t tadr,
+                                          uint32_t chcr)
+ {
++    // PATH3 orders after the VIF1/VU1 output queued on the worker (PS2X_VU1_THREAD).
++    Vu1Async::syncTagged(0xF0000003u);
+     constexpr uint32_t D_PCR = 0x1000E020u;
+     constexpr uint32_t D_STAT = 0x1000E010u;
+     constexpr uint32_t GIF_TADR = 0x1000A030u;
+@@ -2472,6 +2756,7 @@ void PS2Runtime::run()
  
      // Rasterize on a GS thread so the EE keeps running while primitives are drawn; PS2X_GS_ASYNC=0 keeps
      // drawing on the game thread.
@@ -5108,7 +5430,7 @@ index e60e0ba..af449d7 100644
      {
          const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
          if (!asyncSetting || asyncSetting[0] != '0')
-@@ -2486,6 +2760,11 @@ void PS2Runtime::run()
+@@ -2486,6 +2771,11 @@ void PS2Runtime::run()
      std::thread gameThread([&]()
                             {
          ThreadNaming::SetCurrentThreadName("GameThread");
@@ -5120,7 +5442,7 @@ index e60e0ba..af449d7 100644
          try
          {
              m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
-@@ -2537,6 +2816,8 @@ void PS2Runtime::run()
+@@ -2537,6 +2827,8 @@ void PS2Runtime::run()
                                                 << " vif=" << curVif
                                                 << std::endl);
  
@@ -5129,7 +5451,7 @@ index e60e0ba..af449d7 100644
              }
          });
          uint32_t presentWidth = FB_WIDTH;
-@@ -2547,11 +2828,15 @@ void PS2Runtime::run()
+@@ -2547,11 +2839,15 @@ void PS2Runtime::run()
          ClearBackground(BLACK);
          const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
          const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
@@ -5235,6 +5557,152 @@ index f872edd..654b6d8 100644
                      }
                      else
                      {
+diff --git a/ps2xRuntime/src/lib/ps2_vu1_async.cpp b/ps2xRuntime/src/lib/ps2_vu1_async.cpp
+new file mode 100644
+index 0000000..7603240
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_vu1_async.cpp
+@@ -0,0 +1,140 @@
++#include "runtime/ps2_vu1_async.h"
++
++#include <atomic>
++#include <condition_variable>
++#include <cstdio>
++#include <cstdlib>
++#include <deque>
++#include <exception>
++#include <mutex>
++#include <thread>
++#include <chrono>
++#include <map>
++#include <string>
++
++#include <cfenv>
++
++namespace
++{
++    struct Worker
++    {
++        std::mutex mutex;
++        std::condition_variable ready; // a job was queued
++        std::condition_variable idle;  // the queue drained
++        std::deque<std::function<void()>> jobs;
++        bool busy = false;
++        std::thread thread;
++    };
++
++    thread_local bool t_onWorker = false;
++
++    Worker &worker()
++    {
++        static Worker *w = []()
++        {
++            auto *created = new Worker();
++            created->thread = std::thread([created]()
++            {
++                t_onWorker = true;
++                // Same rounding as the game thread, where these transfers ran before.
++                std::fesetround(FE_TOWARDZERO);
++                for (;;)
++                {
++                    std::function<void()> job;
++                    {
++                        std::unique_lock<std::mutex> lock(created->mutex);
++                        created->ready.wait(lock, [created]() { return !created->jobs.empty(); });
++                        job = std::move(created->jobs.front());
++                        created->jobs.pop_front();
++                        created->busy = true;
++                    }
++                    try
++                    {
++                        job();
++                    }
++                    catch (const std::exception &error)
++                    {
++                        std::fprintf(stderr, "[vu1-thread] job failed: %s\n", error.what());
++                    }
++                    {
++                        std::lock_guard<std::mutex> lock(created->mutex);
++                        created->busy = false;
++                        if (created->jobs.empty())
++                            created->idle.notify_all();
++                    }
++                }
++            });
++            created->thread.detach();
++            return created;
++        }();
++        return *w;
++    }
++}
++
++namespace Vu1Async
++{
++    bool enabled()
++    {
++        static const bool on = []()
++        {
++            const char *setting = std::getenv("PS2X_VU1_THREAD");
++            const bool value = setting && setting[0] == '1';
++            if (value)
++                std::fprintf(stderr, "[vu1-thread] VIF1/VU1 transfers run on a worker thread\n");
++            return value;
++        }();
++        return on;
++    }
++
++    bool onWorker()
++    {
++        return t_onWorker;
++    }
++
++    void enqueue(std::function<void()> job)
++    {
++        Worker &w = worker();
++        {
++            std::lock_guard<std::mutex> lock(w.mutex);
++            w.jobs.push_back(std::move(job));
++        }
++        w.ready.notify_one();
++    }
++
++    void sync()
++    {
++        syncTagged(0u);
++    }
++
++    void syncTagged(uint32_t tag)
++    {
++        if (!enabled() || t_onWorker)
++            return;
++        Worker &w = worker();
++        std::unique_lock<std::mutex> lock(w.mutex);
++        if (w.jobs.empty() && !w.busy)
++            return;
++        static const bool stats = std::getenv("PS2X_VU1_THREAD_STATS") != nullptr;
++        if (stats)
++        {
++            static std::map<uint32_t, uint64_t> waits;
++            static auto last = std::chrono::steady_clock::now();
++            ++waits[tag];
++            const auto now = std::chrono::steady_clock::now();
++            if (now - last > std::chrono::seconds(5))
++            {
++                last = now;
++                std::string line = "[vu1-thread] waits/5s:";
++                for (const auto &[t, n] : waits)
++                {
++                    char buf[48];
++                    std::snprintf(buf, sizeof(buf), " %08x=%llu", t, static_cast<unsigned long long>(n));
++                    line += buf;
++                }
++                std::fprintf(stderr, "%s\n", line.c_str());
++                waits.clear();
++            }
++        }
++        w.idle.wait(lock, [&w]() { return w.jobs.empty() && !w.busy; });
++    }
++}
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 index f19e281..0edadb3 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
@@ -6247,10 +6715,10 @@ index 6974254..104fd5f 100644
      // Upper opcode decoding (bits 5:0 of upper word)
 diff --git a/ps2xRuntime/src/lib/vu/vu1_recomp.h b/ps2xRuntime/src/lib/vu/vu1_recomp.h
 new file mode 100644
-index 0000000..f23ffeb
+index 0000000..1369c86
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/vu/vu1_recomp.h
-@@ -0,0 +1,692 @@
+@@ -0,0 +1,716 @@
 +// VU1 microcode recompiled to C++ (see tools/vu1_recomp.py). Generated programs run on a Vu1Rc context and
 +// reproduce VU1Interpreter exactly: register writes land immediately but every read stalls on the same
 +// per-register ready cycles, while Q, the flag pipeline and XGKICK keep real cycle timing. Arithmetic below is
@@ -6523,6 +6991,30 @@ index 0000000..f23ffeb
 +                next = std::min(next, c.qRdy);
 +        }
 +        c.nextDue = next;
++    }
++
++    // Commits a finished FDIV without draining the flag FIFO: Q's status bits (D/I and their sticky copies) are
++    // disjoint from what FMAC/clip entries write, so the order between them does not matter. An FSSET entry
++    // rewrites the sticky bits and must stay ordered, so then the whole pipeline commits in order.
++    inline void commitQSlow(Vu1Rc &c)
++    {
++        for (uint32_t i = 0; i < c.flagCount; ++i)
++            if (c.flags[(c.flagHead + i) & 15u].kinds & 4u)
++            {
++                commitDueSlow(c);
++                return;
++            }
++        c.st->q = c.qVal;
++        const uint32_t di = c.qDi & 0x30u;
++        c.st->status = (c.st->status & 0xFCFu) | di | (di << 6);
++        c.qBusy = false;
++    }
++
++    // For pairs that read Q or start an FDIV but read no flags.
++    VU1RC_INLINE void commitQ(Vu1Rc &c)
++    {
++        if (c.qBusy && c.qRdy <= c.cyc)
++            commitQSlow(c);
 +    }
 +
 +    VU1RC_INLINE Vu1Rc::Flag &pushFlag(Vu1Rc &c)

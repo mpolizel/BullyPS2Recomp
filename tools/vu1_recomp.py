@@ -464,8 +464,10 @@ class Gen:
         needs_ctx = "vu1rc::" in body_text or p.fdiv or p.reads_q or p.reads_flags or p.xgkick
         if needs_ctx:
             out.append(f"{ind}    c.cyc = cyc;")
-        if p.fdiv or p.reads_q or p.reads_flags:
+        if p.reads_flags:
             out.append(f"{ind}    vu1rc::commitDue(c);")
+        elif p.fdiv or p.reads_q:
+            out.append(f"{ind}    vu1rc::commitQ(c);")  # Q alone: flags stay queued
         if p.xgkick:
             out.append(f"{ind}    if (c.kick) {{ vu1rc::waitKick(c); cyc = c.cyc; vu1rc::commitDue(c); }}")
         out.append(f"{ind}    {{")
