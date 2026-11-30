@@ -426,3 +426,14 @@ despacho no runtime conforme o overlay residente.
   inteira (1024x1024) em vez dos texels amostrados. Agora: spans pela caixa da primitiva, depth so se lido
   (GEQUAL/GREATER) ou escrito, textura pela caixa UV/STQ dos vertices (+1 texel; REPEAT so se longe da borda).
   alone 400 -> 110/s (os que sobram leem o proprio frame, ex. blur), fase 3D ~12,5 -> 17,6 vps (run186).
+- Depois do commit f2d7cd4 (17,6 vps):
+  - Upload host->local nao espera mais os workers: so espera se a area escrita cruza paginas lidas/desenhadas
+    pelo lote pendente ou em voo (FlushForVramWriteUnlocked). TEXFLUSH nao corta lote nao rastreado quando o cache
+    de texturas nao pode ter copia velha (invalida na hora; o fim do lote trata como apos carga de paleta).
+    flushes transfer 1265 -> 14/s, textureFlush -> 25/s, lote medio 280 -> 975 primitivas.
+  - fmacv (SSE) trata lanes que dao zero exato (x-x, a*0, acc 0 + produto 0) sem cair no escalar.
+  - Fila do GS: std::deque (MSVC aloca um bloco por Command) -> dois vectors trocados; progresso publicado a
+    cada 256 comandos em vez de um lock por comando. PATH1 copia 16 bytes por memcpy e pula a espera por tag
+    inteira. IOP: iequals sem std::tolower (locale). serviceIpuDma guarda o ponteiro do CHCR.
+  - Fase 3D: 17,6 -> 20,4 vps (run194); VU1 conferido: 320k execucoes, 0 diferencas (run195).
+  - Proximo grande ganho: rasterizar o GS na GPU (hoje o GS desenha na CPU; a thread do GS volta a ~98%).

@@ -1775,6 +1775,22 @@ index 8589e09..9535838 100644
              IsoNode *node = findVirtualIsoNode(guestPath);
              if (!node)
                  return false;
+diff --git a/ps2xIOP/src/emulator/imports/iop_imports.cpp b/ps2xIOP/src/emulator/imports/iop_imports.cpp
+index 3a27d33..51a00f2 100644
+--- a/ps2xIOP/src/emulator/imports/iop_imports.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_imports.cpp
+@@ -19,8 +19,9 @@ namespace ps2x::iop::detail
+                 return false;
+             for (size_t i = 0; i < lhs.size(); ++i)
+             {
+-                if (std::tolower(static_cast<unsigned char>(lhs[i])) !=
+-                    std::tolower(static_cast<unsigned char>(rhs[i])))
++                // ASCII only (module names): std::tolower goes through the C locale on every call.
++                auto lower = [](char ch) { return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch; };
++                if (lower(lhs[i]) != lower(rhs[i]))
+                     return false;
+             }
+             return true;
 diff --git a/ps2xIOP/src/emulator/imports/iop_timrman.cpp b/ps2xIOP/src/emulator/imports/iop_timrman.cpp
 index 3d80897..ce167a1 100644
 --- a/ps2xIOP/src/emulator/imports/iop_timrman.cpp
@@ -1838,7 +1854,7 @@ index 11b53b6..daf16fd 100644
          [[nodiscard]] uint64_t nextEventCycle(uint64_t fallback) const noexcept;
  
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 0baa4ca..f1bcecf 100644
+index 0baa4ca..1892187 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -1,3 +1,6 @@
@@ -1848,7 +1864,19 @@ index 0baa4ca..f1bcecf 100644
  #include "iop_emulator.h"
  #include "imports/iop_cdvd.h"
  #include "imports/iop_dmacman.h"
-@@ -139,6 +142,7 @@ namespace ps2x::iop::detail
+@@ -57,8 +60,9 @@ namespace ps2x::iop::detail
+                 return false;
+             for (size_t i = 0; i < lhs.size(); ++i)
+             {
+-                if (std::tolower(static_cast<unsigned char>(lhs[i])) !=
+-                    std::tolower(static_cast<unsigned char>(rhs[i])))
++                // ASCII only (module names): std::tolower goes through the C locale on every call.
++                auto lower = [](char ch) { return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch; };
++                if (lower(lhs[i]) != lower(rhs[i]))
+                     return false;
+             }
+             return true;
+@@ -139,6 +143,7 @@ namespace ps2x::iop::detail
              spu2Output.clear();
              totalInstructions = 0;
              eeCycleCarry = 0;
@@ -1856,7 +1884,7 @@ index 0baa4ca..f1bcecf 100644
              activeCpu = nullptr;
              lastError.clear();
              servicingDmaInterrupts = false;
-@@ -262,6 +266,47 @@ namespace ps2x::iop::detail
+@@ -262,6 +267,47 @@ namespace ps2x::iop::detail
          ImportDisposition dispatchImport(const IopImportCall &call, CpuState &cpu)
          {
              const uint32_t a0 = cpu.gpr[4];
@@ -1904,7 +1932,7 @@ index 0baa4ca..f1bcecf 100644
              auto setV0 = [&](uint32_t value)
              {
                  cpu.gpr[2] = value;
-@@ -567,6 +612,18 @@ namespace ps2x::iop::detail
+@@ -567,6 +613,18 @@ namespace ps2x::iop::detail
              servicingDmaInterrupts = false;
          }
  
@@ -1923,7 +1951,7 @@ index 0baa4ca..f1bcecf 100644
          void servicePendingGuestCallbacks()
          {
              if (servicingGuestCallbacks || pendingGuestCallbacks.empty())
-@@ -617,6 +674,7 @@ namespace ps2x::iop::detail
+@@ -617,6 +675,7 @@ namespace ps2x::iop::detail
                  {
                      advanceSpu2();
                      servicePendingDmaInterrupts();
@@ -1931,7 +1959,7 @@ index 0baa4ca..f1bcecf 100644
                      servicePendingGuestCallbacks();
                      timrman.serviceDue(totalCycles, *this);
                      IopThread *next = kernel.beginNextReady(totalCycles);
-@@ -629,7 +687,11 @@ namespace ps2x::iop::detail
+@@ -629,7 +688,11 @@ namespace ps2x::iop::detail
                              nextWake = std::min(nextWake, pendingGuestCallbacks.begin()->first);
                          nextWake = timrman.nextEventCycle(nextWake);
                          // AutoDMA completions fall on SPU2 block boundaries; sleeping past them starves streams.
@@ -1944,7 +1972,7 @@ index 0baa4ca..f1bcecf 100644
                          totalCycles = std::max(totalCycles + 1u, std::min(target, nextWake));
                          continue;
                      }
-@@ -880,6 +942,11 @@ namespace ps2x::iop::detail
+@@ -880,6 +943,11 @@ namespace ps2x::iop::detail
          std::vector<int16_t> spu2Output;
          uint64_t totalInstructions = 0;
          uint64_t eeCycleCarry = 0;
@@ -1956,7 +1984,7 @@ index 0baa4ca..f1bcecf 100644
          CpuState *activeCpu = nullptr;
          std::string lastError;
          bool servicingDmaInterrupts = false;
-@@ -933,13 +1000,20 @@ namespace ps2x::iop::detail
+@@ -933,13 +1001,20 @@ namespace ps2x::iop::detail
          const uint64_t total = m_impl->eeCycleCarry + eeCycles;
          const uint64_t iopCycles = total / 8u;
          m_impl->eeCycleCarry = total % 8u;
@@ -2642,6 +2670,52 @@ index 06d1dc1..7c90c1a 100644
 +extern PS2OverlayLookupFn g_ps2OverlayLookup;
 +
  #endif // PS2_RUNTIME_H
+diff --git a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
+index f7274a9..119cd94 100644
+--- a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
++++ b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
+@@ -224,6 +224,7 @@ private:
+     void QueuePrimitive(const GSPrimitiveBatch &batch);
+     // Rasterizes everything queued and waits for it, so VRAM and the texture cache are current.
+     void FlushPendingUnlocked(FlushReason reason = FlushReason::Other);
++    void FlushForVramWriteUnlocked(uint32_t baseBlock, uint32_t bw, uint32_t psm, uint32_t x, uint32_t y, uint32_t maxX, uint32_t maxY);
+     // Hands the queued batch to the raster workers and returns while they draw it, leaving the caller free
+     // to queue the next batch; anything that touches VRAM or the texture cache waits first.
+     void FlushPendingAsyncUnlocked(FlushReason reason);
+@@ -352,8 +353,12 @@ private:
+     uint64_t m_pendingClutKey = 0;
+     // First queued primitive after the latest CLUT load; earlier samples no longer decide the cached page.
+     size_t m_pendingClutReadIndex = 0;
++    // A TEXFLUSH that arrived after this many queued primitives (SIZE_MAX: none), for a batch drawn serially.
++    size_t m_pendingInvalidateIndex = SIZE_MAX;
+     std::bitset<512> m_pendingWritePages;
+     std::bitset<512> m_pendingTexturePages;
++    // A TEXFLUSH that arrived while a batch was in flight: the cache is invalidated once the batch settles it.
++    bool m_invalidateAfterInFlight = false;
+     std::bitset<512> m_pendingFramePages;
+     std::bitset<512> m_pendingDepthPages;
+     // Pages sampled whole (not just the top byte of 32-bit words), and pages written in formats that
+@@ -376,7 +381,9 @@ private:
+     mutable std::mutex m_queueMutex;
+     mutable std::condition_variable m_queueReady;
+     mutable std::condition_variable m_queueProgress;
+-    std::deque<Command> m_queue;
++    // A vector swapped with the GS thread's own: both keep their capacity, so queueing allocates nothing once
++    // warm (MSVC's deque allocated a block per Command).
++    std::vector<Command> m_queue;
+     uint64_t m_queueSubmitted = 0;
+     uint64_t m_queueCompleted = 0;
+     bool m_queueStop = false;
+@@ -409,6 +416,9 @@ private:
+         std::vector<RowRange> bands;
+         std::vector<uint32_t> order;
+         std::bitset<512> kept;
++        // Pages the batch reads (textures) and draws (frame, depth), for VRAM writes made while it runs.
++        std::bitset<512> readPages;
++        std::bitset<512> writePages;
+         std::vector<RasterTrace> traces;
+         std::vector<RasterStats> bandStats;
+         std::atomic<uint32_t> next{0u};
 diff --git a/ps2xRuntime/include/runtime/gs/ps2_gs_memory.h b/ps2xRuntime/include/runtime/gs/ps2_gs_memory.h
 index b27b099..7687193 100644
 --- a/ps2xRuntime/include/runtime/gs/ps2_gs_memory.h
@@ -2662,6 +2736,20 @@ index b27b099..7687193 100644
  namespace GSMem
  {
  	constexpr usz MEMORY_SIZE = 4_mb;
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+index 09f3d9c..a940ec5 100644
+--- a/ps2xRuntime/include/runtime/ps2_memory.h
++++ b/ps2xRuntime/include/runtime/ps2_memory.h
+@@ -390,6 +390,9 @@ public:
+     std::atomic<uint64_t> m_vu1CodeGeneration{0};
+     // I/O registers
+     std::unordered_map<uint32_t, uint32_t> m_ioRegisters;
++    // fromIPU CHCR, looked up once per clear of m_ioRegisters (map references stay valid): serviceIpuDma polls it
++    // on every timer step.
++    uint32_t *m_fromIpuChcr = nullptr;
+ 
+     // Registers
+     GSRegisters gs_regs;
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 index 2ded06e..f17d624 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
@@ -3455,7 +3543,7 @@ index 401e53e..80b3b29 100644
          const uint32_t ret = runtime
                                   ? runtime->guestHeapLimit()
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index 010bda4..c18ca7b 100644
+index 010bda4..381c858 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -346,7 +346,7 @@ namespace
@@ -3614,7 +3702,64 @@ index 010bda4..c18ca7b 100644
          FlushPendingUnlocked(FlushReason::DrawAlone);
          GSStatTimer timer(kTimeAlone);
          if (gsStatsEnabled())
-@@ -1527,7 +1637,8 @@ void GSCpuBackend::FinishUntracked()
+@@ -1211,6 +1321,7 @@ void GSCpuBackend::ClearPendingUnlocked()
+     m_pendingRows.clear();
+     m_pendingClutGeneration = UINT64_MAX;
+     m_pendingClutReadIndex = 0u;
++    m_pendingInvalidateIndex = SIZE_MAX;
+     m_pendingWritePages.reset();
+     m_pendingTexturePages.reset();
+     m_pendingFramePages.reset();
+@@ -1261,6 +1372,25 @@ void GSCpuBackend::WaitInFlightUnlocked()
+         FinishTracked();
+     else
+         FinishUntracked();
++    if (m_invalidateAfterInFlight)
++    {
++        m_invalidateAfterInFlight = false;
++        m_texturePageCache.Invalidate();
++    }
++}
++
++void GSCpuBackend::FlushForVramWriteUnlocked(uint32_t baseBlock, uint32_t bw, uint32_t psm, uint32_t x, uint32_t y, uint32_t maxX, uint32_t maxY)
++{
++    // A host-to-local write must land after every queued and in-flight primitive that reads or draws the
++    // pages it writes, and before none of them; pages nobody touches are written while the batch runs.
++    const PageSpan dest = pageSpan(baseBlock, std::max<uint32_t>(bw, 1u), psm, x, y, maxX, maxY);
++    if (!m_pending.empty() && (anyPage(m_pendingTexturePages, dest) || anyPage(m_pendingWritePages, dest)))
++    {
++        FlushPendingUnlocked(FlushReason::Transfer);
++        return;
++    }
++    if (m_inflight.active && (anyPage(m_inflight.readPages, dest) || anyPage(m_inflight.writePages, dest)))
++        WaitInFlightUnlocked();
+ }
+ 
+ void GSCpuBackend::FlushPendingAsyncUnlocked(FlushReason reason)
+@@ -1314,9 +1444,13 @@ void GSCpuBackend::FlushPendingAsyncUnlocked(FlushReason reason)
+     {
+         for (size_t i = 0; i < m_pending.size(); ++i)
+         {
++            if (i == m_pendingInvalidateIndex)
++                m_texturePageCache.Invalidate();
+             const int32_t clutIndex = m_pendingClutIndex[i];
+             DrawPrimitive(m_pending[i], clutIndex >= 0 ? m_pendingCluts[static_cast<size_t>(clutIndex)].data() : nullptr);
+         }
++        if (m_pendingInvalidateIndex == m_pending.size())
++            m_texturePageCache.Invalidate();
+     }
+     ClearPendingUnlocked();
+ }
+@@ -1340,6 +1474,8 @@ void GSCpuBackend::LaunchInFlight(bool tracked, bool inlineBand)
+     OrderBands(m_pendingRowWeights, f.bands, f.order);
+     f.tracked = tracked;
+     f.kept = m_pendingTexturePages & m_pendingWritePages;
++    f.readPages = m_pendingTexturePages;
++    f.writePages = m_pendingWritePages;
+     // Grown only: one-band batches alternate with full ones, and each cache holds an 8 KB page.
+     if (m_bandCaches.size() < bands)
+         m_bandCaches.resize(bands);
+@@ -1527,7 +1663,8 @@ void GSCpuBackend::FinishUntracked()
  namespace
  {
      // Bounds the backlog: the producer waits rather than queueing several frames of geometry.
@@ -3624,7 +3769,85 @@ index 010bda4..c18ca7b 100644
  }
  
  void GSCpuBackend::SetAsync(bool enabled)
-@@ -2315,7 +2426,7 @@ namespace
+@@ -1605,9 +1742,10 @@ void GSCpuBackend::WaitForQueue() const
+ void GSCpuBackend::RunQueue()
+ {
+     ThreadNaming::SetCurrentThreadName("GSThread");
++    std::vector<Command> work;
+     for (;;)
+     {
+-        std::deque<Command> work;
++        work.clear();
+         {
+             std::unique_lock<std::mutex> lock(m_queueMutex);
+             GSStatTimer idleTimer(kTimeIdle);
+@@ -1617,6 +1755,10 @@ void GSCpuBackend::RunQueue()
+             work.swap(m_queue);
+         }
+         m_queueProgress.notify_all();
++        // Readers wait on completed commands, so batches still queued would hold them up needlessly: progress
++        // is published every few hundred commands (a lock per command cost both threads).
++        constexpr uint32_t kPublishEvery = 256u;
++        uint32_t unpublished = 0u;
+         for (Command &command : work)
+         {
+             try
+@@ -1628,9 +1770,20 @@ void GSCpuBackend::RunQueue()
+                 // Nothing on this thread may unwind past the queue, or readers would wait forever.
+                 std::cerr << "[GS] command " << static_cast<int>(command.kind) << " failed on the GS thread: " << error.what() << std::endl;
+             }
+-            // Readers wait on completed commands, so batches still queued would hold them up needlessly.
++            if (++unpublished == kPublishEvery)
++            {
++                {
++                    std::lock_guard<std::mutex> lock(m_queueMutex);
++                    m_queueCompleted += unpublished;
++                }
++                unpublished = 0u;
++                m_queueProgress.notify_all();
++            }
++        }
++        if (unpublished != 0u)
++        {
+             std::lock_guard<std::mutex> lock(m_queueMutex);
+-            ++m_queueCompleted;
++            m_queueCompleted += unpublished;
+         }
+         bool idle = false;
+         {
+@@ -2029,8 +2182,29 @@ void GSCpuBackend::FlushNow()
+ void GSCpuBackend::TextureFlushNow()
+ {
+     std::lock_guard<std::mutex> lock(m_mutex);
+-    const_cast<GSCpuBackend *>(this)->FlushPendingUnlocked(FlushReason::TextureFlush);
+-    m_texturePageCache.Invalidate();
++    // An untracked batch never samples a page it draws, so while the cache holds no stale copy every texel
++    // it reads is what VRAM holds, before or after the flush: the batch need not be cut. Only where the cache
++    // ends differs, which the batch settles like after a palette load (see FinishUntracked).
++    uint32_t page = 0u;
++    const bool staleCopyPossible = m_inflight.active ? (m_inflight.tracked || (!m_texturePageCache.LivePage(page) && m_texturePageCache.CachedPage(page)))
++                                                     : !m_texturePageCache.MatchesVram(m_vram);
++    if (!m_pending.empty() && !m_pendingTracked && !staleCopyPossible)
++    {
++        if (m_inflight.active)
++            m_invalidateAfterInFlight = true;
++        else
++            m_texturePageCache.Invalidate();
++        m_pendingInvalidateIndex = m_pending.size();
++        m_pendingClutReadIndex = m_pending.size();
++        return;
++    }
++    // Queued primitives sample through the cache as it was; it is invalidated after them. A batch in flight
++    // settles the cache when it finishes, so the invalidation waits for that instead of the GS thread.
++    FlushPendingAsyncUnlocked(FlushReason::TextureFlush);
++    if (m_inflight.active)
++        m_invalidateAfterInFlight = true;
++    else
++        m_texturePageCache.Invalidate();
+ }
+ 
+ void GSCpuBackend::SyncNow(GSSyncReason)
+@@ -2315,7 +2489,7 @@ namespace
      // Calls write(frameTag, depthTag) with the target formats as compile-time constants for the
      // combinations 3D scenes draw with, and as GSCpuBackend::kAnyTarget otherwise.
      template <typename Write>
@@ -3633,7 +3856,7 @@ index 010bda4..c18ca7b 100644
      {
          constexpr uint32_t kAny = 0xFFu;
          auto withDepth = [&](auto frameTag)
-@@ -2444,7 +2555,7 @@ namespace
+@@ -2444,7 +2618,7 @@ namespace
  }
  
  // Runs for most pixels of a tracked batch; as a call it cost about 5% of their raster time.
@@ -3642,7 +3865,7 @@ index 010bda4..c18ca7b 100644
  {
      // Only RGB24/Z24 targets write tracked pages, so the whole word is the pixel's.
      const uint32_t offset = static_cast<uint32_t>(pixel - m_vram);
-@@ -2459,13 +2570,13 @@ __attribute__((always_inline)) inline void GSCpuBackend::RecordUndo(const PixelP
+@@ -2459,13 +2633,13 @@ __attribute__((always_inline)) inline void GSCpuBackend::RecordUndo(const PixelP
      pipe.undo->push_back(entry);
  }
  
@@ -3658,7 +3881,7 @@ index 010bda4..c18ca7b 100644
  {
      // With the formats fixed, the format switches below fold away and addressing inlines.
      constexpr bool knownFrame = FramePsm != kAnyTarget;
-@@ -3096,12 +3207,12 @@ GSCpuBackend::TextureAxis GSCpuBackend::PrepareTextureAxis(float coordinate, int
+@@ -3096,12 +3270,12 @@ GSCpuBackend::TextureAxis GSCpuBackend::PrepareTextureAxis(float coordinate, int
      return axis;
  }
  
@@ -3673,7 +3896,33 @@ index 010bda4..c18ca7b 100644
  {
      if (sampler.clut)
          return sampler.clut[static_cast<u8>(out)];
-@@ -4249,6 +4360,14 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -3768,7 +3942,9 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch, const RasterContext &
+ void GSCpuBackend::BeginTransferNow(const GSTransferCommand &command)
+ {
+     std::lock_guard<std::mutex> lock(m_mutex);
+-    const_cast<GSCpuBackend *>(this)->FlushPendingUnlocked(FlushReason::Transfer);
++    // Host-to-local writes nothing yet: UploadImageNow orders each write against the queued primitives.
++    if (command.direction != 0u)
++        FlushPendingUnlocked(FlushReason::Transfer);
+     m_transfer = command;
+     m_transferState.x = command.trxpos.dsax;
+     m_transferState.y = command.trxpos.dsay;
+@@ -3787,11 +3963,13 @@ void GSCpuBackend::BeginTransferNow(const GSTransferCommand &command)
+ void GSCpuBackend::UploadImageNow(const uint8_t *data, uint32_t sizeBytes)
+ {
+     std::lock_guard<std::mutex> lock(m_mutex);
+-    const_cast<GSCpuBackend *>(this)->FlushPendingUnlocked(FlushReason::Transfer);
+     if (!data || sizeBytes == 0u || !m_vram || m_transferState.direction != 0u)
+         return;
+     if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
+         return;
++    FlushForVramWriteUnlocked(m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax,
++                              m_transfer.trxpos.dsay, m_transfer.trxpos.dsax + m_transfer.trxreg.rrw - 1u,
++                              m_transfer.trxpos.dsay + m_transfer.trxreg.rrh - 1u);
+ 
+     const uint32_t dbp = m_transfer.bitbltbuf.dbp;
+     const uint32_t dbw = std::max<uint32_t>(m_transfer.bitbltbuf.dbw, 1u);
+@@ -4249,6 +4427,14 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
      uint32_t width1 = 0u, height1 = 0u, width2 = 0u, height2 = 0u;
      decodeDisplaySize(request.display1, width1, height1);
      decodeDisplaySize(request.display2, width2, height2);
@@ -3761,7 +4010,7 @@ index ebe81e7..f082462 100644
      void log(ps2x::iop::LogLevel level, std::string_view message) override;
  
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 95f0c19..7319f08 100644
+index 95f0c19..7577007 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
 @@ -1,8 +1,12 @@
@@ -3777,7 +4026,15 @@ index 95f0c19..7319f08 100644
  #include <cstring>
  #include <limits>
  #include <stdexcept>
-@@ -746,6 +750,26 @@ uint16_t PS2Memory::read16(uint32_t address)
+@@ -358,6 +362,7 @@ bool PS2Memory::initialize(size_t ramSize)
+ 
+         // Initialize I/O registers
+         m_ioRegisters.clear();
++        m_fromIpuChcr = nullptr;
+ 
+         // Initialize GS registers
+         memset(&gs_regs, 0, sizeof(gs_regs));
+@@ -746,6 +751,26 @@ uint16_t PS2Memory::read16(uint32_t address)
      return 0;
  }
  
@@ -3804,7 +4061,7 @@ index 95f0c19..7319f08 100644
  uint32_t PS2Memory::read32(uint32_t address)
  {
      if (address & 3)
-@@ -788,7 +812,10 @@ uint32_t PS2Memory::read32(uint32_t address)
+@@ -788,7 +813,10 @@ uint32_t PS2Memory::read32(uint32_t address)
      }
      else if (isIoRegister(physAddr))
      {
@@ -3816,7 +4073,7 @@ index 95f0c19..7319f08 100644
      }
  
      return 0;
-@@ -1326,6 +1353,45 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1326,6 +1354,45 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
              const uint32_t madr = ps2DmacAddressToEe(m_ioRegisters[channelBase + 0x10]);
              const uint32_t qwc = m_ioRegisters[channelBase + 0x20];
              m_dmaStartCount.fetch_add(1, std::memory_order_relaxed);
@@ -3862,7 +4119,19 @@ index 95f0c19..7319f08 100644
  
              if (tryProcessScratchpadDma(channelBase, value) || tryStartIpuDma(channelBase, value))
              {
-@@ -2272,10 +2338,48 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
+@@ -1964,8 +2031,9 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
+ void PS2Memory::serviceIpuDma()
+ {
+     static constexpr uint32_t kFromIpu = 0x1000B000u;
+-    uint32_t &chcr = m_ioRegisters[kFromIpu];
+-    if ((chcr & 0x100u) == 0u)
++    if (!m_fromIpuChcr)
++        m_fromIpuChcr = &m_ioRegisters[kFromIpu];
++    if ((*m_fromIpuChcr & 0x100u) == 0u)
+         return;
+     uint32_t &madr = m_ioRegisters[kFromIpu + 0x10u];
+     uint32_t &qwc = m_ioRegisters[kFromIpu + 0x20u];
+@@ -2272,10 +2340,48 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
      return causes;
  }
  
@@ -3911,7 +4180,7 @@ index 95f0c19..7319f08 100644
  
      auto emit = [&](const uint8_t *packetData, uint32_t packetSize)
      {
-@@ -2285,24 +2389,74 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
+@@ -2285,24 +2391,74 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
              m_gifPacketCallback(packetData, packetSize);
      };
  
@@ -3988,7 +4257,7 @@ index 95f0c19..7319f08 100644
          if (m_path3Masked)
          {
              m_path3MaskedFifo.emplace_back(data, data + sizeBytes);
-@@ -2360,7 +2514,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
+@@ -2360,7 +2516,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
      static constexpr uint32_t D_STAT = 0x1000E010u;
      static constexpr uint32_t D_CTRL = 0x1000E000u;
  
@@ -3997,7 +4266,7 @@ index 95f0c19..7319f08 100644
          return false;
      if (m_gifArbiter && !m_gifArbiter->empty())
          return false;
-@@ -2556,7 +2710,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
+@@ -2556,7 +2712,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
      static constexpr uint32_t D_STAT = 0x1000E010u;
      static constexpr uint32_t D_CTRL = 0x1000E000u;
  
@@ -5527,10 +5796,10 @@ index 6974254..104fd5f 100644
      // Upper opcode decoding (bits 5:0 of upper word)
 diff --git a/ps2xRuntime/src/lib/vu/vu1_recomp.h b/ps2xRuntime/src/lib/vu/vu1_recomp.h
 new file mode 100644
-index 0000000..399c50f
+index 0000000..f23ffeb
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/vu/vu1_recomp.h
-@@ -0,0 +1,649 @@
+@@ -0,0 +1,692 @@
 +// VU1 microcode recompiled to C++ (see tools/vu1_recomp.py). Generated programs run on a Vu1Rc context and
 +// reproduce VU1Interpreter exactly: register writes land immediately but every read stalls on the same
 +// per-register ready cycles, while Q, the flag pipeline and XGKICK keep real cycle timing. Arithmetic below is
@@ -5678,10 +5947,8 @@ index 0000000..399c50f
 +
 +    // Copies the qwords PATH1 has moved by cycle `upTo` (interpreter: credit 1 at issue, +1 per cycle boundary,
 +    // one qword per 2 credits; a store committed at a boundary is seen by the copy of that same boundary).
-+    inline void kickCatchUp(Vu1Rc &c, uint64_t upTo)
++    inline void kickCatchUpSlow(Vu1Rc &c, uint64_t upTo)
 +    {
-+        if (!c.kick || upTo < c.kickIssue)
-+            return;
 +        const uint64_t credits = upTo - c.kickIssue + 1u;
 +        const uint64_t target = credits / 2u;
 +        while (c.kick && c.kickCopied / 16u < target)
@@ -5693,8 +5960,12 @@ index 0000000..399c50f
 +                return;
 +            }
 +            const uint32_t qwordOffset = c.kickCopied;
-+            for (uint32_t i = 0; i < 16u; ++i)
-+                c.kickPkt[c.kickCopied + i] = c.mem[(c.kickSrc + c.kickCopied + i) % c.memSize];
++            const uint32_t from = (c.kickSrc + c.kickCopied) % c.memSize;
++            if (from + 16u <= c.memSize)
++                std::memcpy(c.kickPkt + c.kickCopied, c.mem + from, 16u);
++            else
++                for (uint32_t i = 0; i < 16u; ++i)
++                    c.kickPkt[c.kickCopied + i] = c.mem[(from + i) % c.memSize];
 +            c.kickCopied += 16u;
 +            if (c.kickTagEnd == 0u)
 +            {
@@ -5733,6 +6004,18 @@ index 0000000..399c50f
 +                }
 +            }
 +        }
++    }
++
++    VU1RC_INLINE void kickCatchUp(Vu1Rc &c, uint64_t upTo)
++    {
++        if (c.kick && upTo >= c.kickIssue)
++            kickCatchUpSlow(c, upTo);
++    }
++
++    // Cycle at which the copy reaches the end of the current GIF tag (its qwords need 2 credits each).
++    VU1RC_INLINE uint64_t kickTagDone(const Vu1Rc &c)
++    {
++        return c.kickIssue + 2u * static_cast<uint64_t>(c.kickTagEnd / 16u) - 1u;
 +    }
 +
 +    // Brings the context to cycle `to` (stall): pipelines committing on the way only matter to readers, which
@@ -5972,18 +6255,45 @@ index 0000000..399c50f
 +        }
 +        if constexpr (dest == 0)
 +            return r;
-+        int edge = edgeLanes(r);
++        const int edge = edgeLanes(r) & dm;
++        int prodEdge = 0;
 +        if constexpr (op == Op::Madd || op == Op::Msub)
-+            edge |= edgeLanes(prod);
-+        if ((edge & dm) != 0)
-+            return fmacvSlow<op, dest>(c, a, b, acc);
++            prodEdge = edgeLanes(prod) & dm;
++        // Edge lanes the scalar fmac would also leave as an exact signed zero (operands are normalized, so
++        // no denormals): x + -x, x - x, a product with a zero factor, and acc 0 plus such a product. Their
++        // flags are zero plus sign; anything else at the edges goes the scalar way.
++        int zeroLanes = 0, zeroProd = 0;
++        if ((edge | prodEdge) != 0)
++        {
++            const __m128 zero = _mm_setzero_ps();
++            const int rZero = _mm_movemask_ps(_mm_cmpeq_ps(r, zero));
++            int exact;
++            if constexpr (op == Op::Add)
++                exact = _mm_movemask_ps(_mm_cmpeq_ps(a, _mm_xor_ps(b, _mm_set1_ps(-0.0f))));
++            else if constexpr (op == Op::Sub)
++                exact = _mm_movemask_ps(_mm_cmpeq_ps(a, b));
++            else
++            {
++                const __m128 factorZero = _mm_or_ps(_mm_cmpeq_ps(a, zero), _mm_cmpeq_ps(b, zero));
++                if constexpr (op == Op::Mul)
++                    exact = _mm_movemask_ps(factorZero);
++                else
++                {
++                    zeroProd = prodEdge & _mm_movemask_ps(factorZero);
++                    exact = _mm_movemask_ps(_mm_and_ps(factorZero, _mm_cmpeq_ps(acc, zero)));
++                }
++            }
++            zeroLanes = edge & rZero & exact;
++            if ((edge & ~zeroLanes) != 0 || (prodEdge & ~zeroProd) != 0)
++                return fmacvSlow<op, dest>(c, a, b, acc);
++        }
++        auto toMac = [](int m) { return static_cast<uint32_t>(((m & 1) << 3) | ((m & 2) << 1) | ((m & 4) >> 1) | ((m & 8) >> 3)); };
 +        const int sm = _mm_movemask_ps(r) & dm;
-+        const uint32_t s = ((sm & 1) << 3) | ((sm & 2) << 1) | ((sm & 4) >> 1) | ((sm & 8) >> 3);
 +        Vu1Rc::Flag &e = pushFlag(c);
-+        e.mac = s << 4;
-+        e.status = sm ? 0x2u : 0u;
++        e.mac = (toMac(sm) << 4) | toMac(zeroLanes);
++        e.status = (sm ? 0x2u : 0u) | (zeroLanes ? 0x1u : 0u);
 +        if constexpr (op == Op::Madd || op == Op::Msub)
-+            e.sticky = (_mm_movemask_ps(prod) & dm) ? 0x2u : 0u;
++            e.sticky = ((_mm_movemask_ps(prod) & dm) ? 0x2u : 0u) | (zeroProd ? 0x1u : 0u);
 +        e.kinds = 1u | 2u;
 +        return r;
 +    }
@@ -6140,10 +6450,12 @@ index 0000000..399c50f
 +    // An XGKICK issued while PATH1 is busy waits for it: the transfer cannot be touched by stores meanwhile.
 +    inline void waitKick(Vu1Rc &c)
 +    {
++        // Memory cannot change while waiting, so a whole tag is copied at once (same bytes, same end cycle).
 +        while (c.kick)
 +        {
-+            kickCatchUp(c, c.cyc + 1u);
-+            c.cyc += 1u;
++            const uint64_t to = c.kickTagEnd != 0u ? std::max(c.cyc + 1u, kickTagDone(c)) : c.cyc + 1u;
++            kickCatchUp(c, to);
++            c.cyc = to;
 +        }
 +    }
 +
@@ -6152,7 +6464,7 @@ index 0000000..399c50f
 +    {
 +        while (c.kick)
 +        {
-+            c.cyc += 1u;
++            c.cyc = c.kickTagEnd != 0u ? std::max(c.cyc + 1u, kickTagDone(c)) : c.cyc + 1u;
 +            kickCatchUp(c, c.cyc);
 +        }
 +        c.nextDue = 0;
