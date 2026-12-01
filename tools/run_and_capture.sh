@@ -10,7 +10,7 @@ ISO="${BULLY_ISO:-C:/Users/mpoli/projetos/Bully (USA)/Bully (USA).iso}"
 EXE="$ROOT/PS2Recomp/out/build-nolto/ps2xRuntime/ps2EntryRunner.exe"
 mkdir -p "$ROOT/runs/shots"
 cd "$(dirname "$EXE")"
-"$EXE" "$ROOT/game/SLUS_212.69" "$ISO" > "$ROOT/runs/$NAME.log" 2>&1 &
+PS2X_MUTE="${PS2X_MUTE:-1}" "$EXE" "$ROOT/game/SLUS_212.69" "$ISO" > "$ROOT/runs/$NAME.log" 2>&1 &
 PID=$!
 t=0
 while [ $t -lt "$SECS" ] && kill -0 $PID 2>/dev/null; do

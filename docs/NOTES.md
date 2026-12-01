@@ -500,3 +500,93 @@ despacho no runtime conforme o overlay residente.
   proxima (Vu1Rc::foldSticky). STATUS readers e FSSET nao sao suportados pelo gerador, logo nao ha outros leitores.
   38-65% dos FMACs por programa; exato (320k, 0 dif.); commitDueSlow 12% -> 7% da Vu1Thread; cutscene ~37,5 -> ~39 vps.
 - Vu1Thread continua em 90%: codigo gerado ~37%, commitDueSlow 7%, VIF1 4%, fmacv ~12%, paraLLEl gif ~3%.
+- Experimento (run232, revertido): tirar todo o rastreio de prontidao (vfRdy/viRdy/accRdy) do codigo VU1 gerado da
+  so ~39 -> ~41,5 vps. Nao compensa perder a exatidao; o custo do VU1 esta na propria matematica/chamadas.
+- Usuario (2026-11-30): bem mais proximo, mas o audio ainda corta e a imagem esta um pouco lenta. O audio corta
+  porque o SPU2 produz amostras no ritmo do jogo emulado (~65% do tempo real); so some a 60 vps, ou com time-stretch.
+
+## Travamento a ~9 vps (RESOLVIDO 2026-12-01, ver fim da secao)
+
+- Sintoma: depois de alguns minutos (vsync 10000-20000, varia) o jogo cai para ~9 vps e nao volta; tela alterna entre
+  os dois buffers (0/140) a cada vsync, audio em loop. O EE fica em 0x2336b8 esperando dois contadores globais
+  (gp-0x1ED0 != gp-0x1ECC) que FUN_00232988 avanca: um enviador de texturas por PATH3 que espera GIF_STAT.M3P
+  (PATH3 mascarado pelo VIF) e GIF_STAT.FQC != 0.
+- Acontece com GPU com e sem thread do VU1; numa execucao so de CPU nao aconteceu ate vsync 19858 (1 amostra so).
+- Causa provavel: a fila de PATH3 mascarada (g_ps2xPath3Gated / release-one da sessao anterior) acumula. Com
+  PS2X_DMA_STATS=1, [path3] backlog= fica em 40-64 pacotes ja na cutscene e passa de 180-229 antes de travar.
+  Liberar "uma textura (ate o 1o pacote IMAGE)" ou "1/4 das texturas" por desmascaramento NAO resolveu e
+  estragou texturas (usuario viu) -> revertido para 1 pacote por desmascaramento.
+- Proximo passo: emular o PATH3 por tempo (quantos qwords o GIF transfere entre o unmask e o proximo mask, pelos
+  ciclos do VU1/EE no intervalo) em vez de regras por pacote; e fazer GIF_STAT.FQC refletir a fila mascarada.
+- tools/run_watch.sh <nome> [s] [min_vps] [apos_vsync]: roda com audio e fecha sozinho se cair abaixo de min_vps.
+  PS2X_MUTE=1 silencia (run_and_capture.sh silencia por padrao).
+- Audio: time-stretch WSOLA no Spu2FrameRing (ate 1,6x); cortes na cutscene ~30 -> ~0 por intervalo.
+- Investigacao (tarde 2026-11-30):
+  - FUN_00232988 e o handler DMAC do jogo para VIF1 (1) e GIF (2) (registrado em 0x234c90 via func_1140F0); a
+    rotina 0x2336b8 espera o anel de DMA por frame (cur gp-0x1ED0 ate end gp-0x1ECC; byte gp-0x1ED8) esvaziar.
+    O handler, por tipo de entrada (byte 0x41/0x43/0x4F/1...), espera tudo ocioso (D1/D2_CHCR, VIF1_STAT, VPU_STAT,
+    GIF_STAT) e chuta o proximo GIF DMA (0x145 em D2_CHCR), depois cur += 8.
+  - No travamento a 9 vps falta UMA entrada (cur = end - 8) e os despachos do handler GIF caem a 0 (VIF1 segue):
+    o handler deixa de chutar o ultimo GIF. Instrumentacao: PS2X_DMA_STATS -> [dmac] (o [dmaring] com enderecos
+    fixos do Bully foi removido no commit; o estado do jogo se le dos snapshots PS2X_SNAP).
+  - Tentativas: liberacao PATH3 por orcamento de ciclos do VU1 (mediana do backlog 40-64 -> 0, mas ainda trava);
+    escoar PATH3 aberto no fim do VIF1; despacho de handlers DMAC nao reentrante (correto pelo hardware, nao resolveu).
+  - Novo sintoma (usuario): preso na tela de loading (letras BULLY) a 60 vps: anel vazio, GIF a 60/s; parece esperar
+    carregamento (IOP/CD?), nao o GIF. Pode ter vindo das mudancas no PATH3 desta tarde (nao confirmado).
+  - GIF_STAT emulado so tem bits 0-3 (M3R/M3P/IMT/PSE) + FQC antigo em m_ioRegisters; APATH/PxQ/OPH sempre 0.
+- Comparacao com PCSX2 (tools/pine_sample.py via PINE, porta 28011, ja ligado no PCSX2.ini): PINE le a RAM do EE mas
+  devolve 0 para registradores de hardware (GIF_STAT/CHCR/VIF1_STAT), entao so da para ver o anel. No PCSX2, 150 s
+  de jogo: anel vazio (cur == end) em 93% das amostras; entradas pendentes quase todas do tipo 0x42, no maximo 19 ms
+  pendentes. Para os registradores do PCSX2 seria preciso o trace log dele (Settings > Advanced) ou o debugger.
+- PCSX2 release nao tem trace log (categorias compiladas fora); config restaurada. Tentativa "segurar a conclusao do
+  GIF DMA ate o PATH3 mascarado esvaziar + FQC/P3Q no GIF_STAT" (como o hardware) travou ja no inicio da cutscene
+  (run252, entrada 0x21 no anel) -> desfeita (g_ps2xGifHeld fica sem uso). Estado atual: PATH3 por orcamento de
+  ciclos (0,5 qw/ciclo), escoamento no fim do VIF1, fluxo livre com PATH3 aberto, handlers DMAC nao reentrantes.
+  Melhor resultado ate aqui: trava ~vsync 18000 (run246/249). Comentario antigo no codigo: o Bully manda ~190
+  uploads por GIF DMA e desmascara uma vez por upload.
+- Investigacao (noite 2026-11-30, run253-256):
+  - Desmontagem: FUN_00232988 so despacha a proxima entrada do anel com busy (gp-0x1ED8) == 0 e a flag de flip
+    gp-0x1F39 == 0. Entrada 0x41/0x40 = "flip no proximo VBlank": liga a flag e pausa o anel; o handler INTC de
+    VBlank (FUN_00232ef8) troca DISPFB, limpa a flag e continua o anel (ou chuta um GIF, busy++). Tipos: 1 = so VIF1,
+    2 = so GIF, 0x21 = MSKPATH3 + GIF (espera M3P/FQC) + VIF1, 0x42 = contador, 0x4F = callback, 0x7F = salto.
+  - FUN_002335e0 (fim do quadro) faz `di` e chama o handler (0x2337d4). O scheduler ignorava o `di` e entregava
+    handlers pendentes no meio dele. Corrigido em EeScheduler.cpp: interrupcoes so entram com Status.EIE ligado
+    (como o hardware); PS2X_DMA_STATS mostra irqdi= (quantas esperaram). Aconteceu 1 vez em 12 min. CORRETO MAS
+    NAO ERA A CAUSA: run254/255/256 travaram igual (vsync 12700-13600, na cutscene, sem jogar).
+  - PS2X_SCHED_STATS=1 ([sched] a cada 5 s): no "travamento" o EE NAO esta parado. calls=~21 mi/5 s (normal na
+    cutscene: 0,4-3,7 mi), pc no laco de espera 0x2336b8-0x2336f0. Cada quadro tem so [flip, VIF1 0x1101] (nada de
+    VU1/GIF: o mundo sumiu), e o jogo espera o VBlank girando nesse laco. O nosso runtime roda esse giro a ~15% da
+    velocidade real (cada volta e uma chamada de funcao pelo despachante: ~4,4 mi/s, ~10 ciclos do EE cada) -> 9 vps.
+    No PS2 o mesmo estado rodaria a 60 vps mostrando o quadro vazio.
+  - Conclusao: o "travamento a 9 vps" e o estagio final do bug do cenario sumindo (arvores, ceu; usuario viu na
+    cutscene logo depois que o carro sai). A causa a procurar e por que o mundo descarrega (streaming/carga), nao o
+    anel de DMA. O giro lento e um segundo problema (desempenho de lacos de espera curtos).
+  - Pista ainda nao verificada: [sched] mostra inv(rpc=0) e dmac(5=0) (SIF0) a partir do vsync ~7300 (fim do filme).
+    Pode ser normal (o filme usava RPC com callback), conferir com PS2X_RPC_LOG/PS2X_FIO_LOG se o streaming do
+    mundo (\STREAM\WORLD.IMG) continua lendo durante a cutscene.
+  - run257 (PS2X_RPC_LOG=1): o streaming do Bully e a RPC sid 0x65686577: fn2 = pedido de leitura {canal, endereco
+    no EE, LBN, setores} (pc 0x154c54), fn4 = consulta (devolve o LBN onde o drive parou; o pedido terminou quando
+    vale LBN+setores), fn1/fn3 = stream do filme. No nosso IOP o sceCdRead termina na hora. Na cutscene os pedidos
+    fn2 caem a zero (vsync 7750: 96, 8000: 76, 8250: 10, 8500: 3, depois do 8664 nenhum) enquanto o fn4 continua
+    sendo chamado e um stream de fundo anda devagar (0x0a97xx, 24 setores a cada ~59 consultas). Os ultimos pedidos
+    terminaram (fn4 devolveu LBN+setores). Ou seja: o jogo PARA DE PEDIR dados do mundo ~4000 vsyncs antes do 9 vps.
+    Proximo passo: ver no PCSX2 (breakpoint em 0x154c54 ou PINE no buffer 0x649280) se ele continua pedindo fn2 nessa
+    parte da cutscene, e no nosso por que o gerenciador de streaming deixa de enfileirar.
+- CAUSA E CORRECAO (2026-12-01, run261-270): bug do despachante, nao do jogo. Repro: depois da cutscene, socos (Z)
+  repetidos; PS2X_AUTO_PUNCH=<vsync>[,<periodo>] aperta Quadrado sozinho (testes sem o usuario).
+  - PS2Runtime::dispatchGuestBranch: quando a funcao chamada volta ao C, o despachante tratava "ctx->pc == entrada
+    da funcao" como "voltou sem mexer no pc". Um checkpoint do scheduler bem numa chamada recursiva (Bully:
+    0x233168 -> 0x2337f8 -> 0x233168, o flush de pacotes DMA do RenderWare) tambem deixa pc == entrada. O chamador
+    seguia com o $sp dos quadros internos e pulava os epilogos; um $ra salvo era sobrescrito (0x240c00) e o jogo
+    ficava para sempre na funcao de raster da camera (quadro vazio + espera de DMA: 9 vps, cenario sumido).
+  - Correcao: uma flag ligada quando um checkpoint desenrola (eeCheckpointDue / checkpoint do despachante);
+    dispatchGuestBranch propaga o desenrolar em vez de adivinhar; o scheduler limpa a flag (ps2_runtime.cpp +
+    EeScheduler.cpp). Achado com a sonda [raeqpc] (PS2X_CALL_HIST=1: historico dos ultimos 64 despachos).
+  - Verificado: run268 (20 min, vsync 50338) e run269 (15 min) com socos automaticos sem travar; run270 com
+    PS2X_VU1_RECOMP_CHECK: 600 mil programas, 0 diferencas.
+  - Tambem: CVT.W.S agora trunca e satura sem depender do modo de arredondamento (ps2_cvt_w_s); o modo do
+    GameThread ja era "toward zero" e nao muda durante o jogo (checagem [mxcsr]), entao isso so corrige saturacao.
+- AINDA ABERTO: arvores perto do predio principal, ceu e minimapa somem/voltam quando o Jimmy anda (parado nao
+  muda; no PCSX2 nao acontece; igual com o GS de CPU, entao e do lado do jogo). Heap descartado (o PCSX2 tem menos
+  livre). Pista: troca de LOD -> modelo de perto nao carrega/desenha; comparar o array de streaming por modelo
+  (0x622ca0) com o PCSX2 no mesmo ponto.
