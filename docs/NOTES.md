@@ -586,7 +586,23 @@ despacho no runtime conforme o overlay residente.
     PS2X_VU1_RECOMP_CHECK: 600 mil programas, 0 diferencas.
   - Tambem: CVT.W.S agora trunca e satura sem depender do modo de arredondamento (ps2_cvt_w_s); o modo do
     GameThread ja era "toward zero" e nao muda durante o jogo (checagem [mxcsr]), entao isso so corrige saturacao.
-- AINDA ABERTO: arvores perto do predio principal, ceu e minimapa somem/voltam quando o Jimmy anda (parado nao
+- (RESOLVIDO, ver secao "Minimapa, nuvens e arvores de perto somem") arvores perto do predio principal, ceu e minimapa somem/voltam quando o Jimmy anda (parado nao
   muda; no PCSX2 nao acontece; igual com o GS de CPU, entao e do lado do jogo). Heap descartado (o PCSX2 tem menos
   livre). Pista: troca de LOD -> modelo de perto nao carrega/desenha; comparar o array de streaming por modelo
   (0x622ca0) com o PCSX2 no mesmo ponto.
+
+## Minimapa, nuvens e arvores de perto somem (RESOLVIDO 2026-12-01)
+- Sintoma: alguns segundos depois da cutscene (quando a caixa de dica do canto some / comecam os socos) somem o
+  minimapa, os textos do HUD, as nuvens e as copas das arvores perto da camera; no PCSX2 continuam.
+- Causa: bug do runtime, nao do jogo. O leitor de cadeias DMA (ps2_memory.cpp, modo chain) parava em
+  kMaxChainTags = 4096 tags e descartava o resto em silencio. Na jogabilidade a cadeia VIF1 de um quadro do Bully
+  passa de 4096 tags (run303: ate ~6200). O que cai no fim do quadro se perdia: a passada de alpha/efeitos
+  (nuvens, copas, brilhos aditivos), o HUD 2D e o MSKPATH3 final (desmascaramento do PATH3).
+- Pistas que levaram la: os desenhos do HUD continuavam sendo chamados pelo EE (arestas de chamada por janela) mas
+  nao chegavam a tela; [path3] mask/unmask, equilibrado antes, passou a ter ~1 mask a mais por quadro.
+- Correcao: o limite virou so protecao contra cadeia em laco (1<<21 tags) e loga se for atingido. Com isso,
+  [path3] volta a ficar equilibrado e o minimapa/nuvens/arvores ficam na tela (run303, run304).
+- Diagnosticos novos (por variavel de ambiente): [dmachain] maxTags/over4096 no PS2X_DMA_STATS; PS2X_CALL_HIST=1
+  tambem grava arestas de chamada (origem -> alvo) por janela em <PS2X_SNAP>/edgesNNNN.txt; PS2X_GIF_DUMP agora fica
+  em GS::processGIFPacket + atalhos nativos (o gancho antigo so via o arbitro: faltavam HUD/PATH3 e o XGKICK do
+  worker) e grava <dump>.tags (pc/ra do EE por pacote), que o tools/gs_draws.py mostra.

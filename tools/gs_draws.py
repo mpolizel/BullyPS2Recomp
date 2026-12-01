@@ -2,6 +2,7 @@
 
   python tools/gs_draws.py <gif.bin> [--frames N] [--skip-frames K]
 
+(A <dump>.tags file from PS2X_GIF_DUMP adds the EE pc/ra that sent each packet.)
 Tracks the registers set through A+D/REGLIST/PACKED (PRIM, FRAME, ZBUF, TEST, TEX0, ALPHA, FOGCOL, SCISSOR) and
 prints one line per run of primitives with the same state: prim type, vertex count, screen bounding box, frame/
 texture base pointers, depth test, alpha blend. A frame ends at a FRAME_1 change back to the first display buffer
@@ -32,6 +33,7 @@ class State:
         self.prim = 0
         self.run = None
         self.lines = []
+        self.tag = None
 
     def flush(self):
         if self.run and self.run["verts"]:
@@ -54,7 +56,8 @@ class State:
             b = self.regs.get(0x50, 0)
             r = self.regs.get(0x52, 0)
             self.lines.append({"upload": True, "dbp": (b >> 32) & 0x3FFF, "dbw": (b >> 48) & 0x3F,
-                               "dpsm": (b >> 56) & 0x3F, "w": r & 0xFFF, "h": (r >> 32) & 0xFFF, "dir": value & 3})
+                               "dpsm": (b >> 56) & 0x3F, "w": r & 0xFFF, "h": (r >> 32) & 0xFFF, "dir": value & 3,
+                               "tag": self.tag})
         if reg in REG_NAMES and reg not in (0x01, 0x02, 0x03):
             self.flush()
 
@@ -63,7 +66,7 @@ class State:
         if self.run is None or self.run["key"] != k:
             self.flush()
             self.run = {"key": k, "verts": 0, "kicks": 0, "x0": 1e9, "y0": 1e9, "x1": -1e9, "y1": -1e9, "z0": 1 << 32,
-                        "z1": -1}
+                        "z1": -1, "tag": self.tag}
         r = self.run
         r["verts"] += 1
         r["kicks"] += kick
@@ -119,6 +122,11 @@ def parse(pkt, st):
 
 
 def describe(run):
+    tag = run.get("tag")
+    return describe_body(run) + (f" pc={tag[0]:x} ra={tag[1]:x} th={tag[2] & 0xFFFF:04x}" if tag else "")
+
+
+def describe_body(run):
     if run.get("upload"):
         return f"UPLOAD dbp={run['dbp']:#x} dbw={run['dbw']} dpsm={run['dpsm']:#x} {run['w']}x{run['h']} dir={run['dir']}"
     prim, frame, zbuf, test, tex0, alpha, fogcol = run["key"]
@@ -147,7 +155,13 @@ def main():
     ap.add_argument("--max-lines", type=int, default=400)
     a = ap.parse_args()
     st = State()
-    for pkt in packets(a.dump):
+    # <dump>.tags (if present): EE pc, ra and host thread per packet, shown on each line.
+    try:
+        tags = open(a.dump + ".tags", "rb").read()
+    except OSError:
+        tags = b""
+    for i, pkt in enumerate(packets(a.dump)):
+        st.tag = struct.unpack_from("<III", tags, i * 12) if (i + 1) * 12 <= len(tags) else None
         parse(pkt, st)
         if len(st.lines) >= a.max_lines:
             break
