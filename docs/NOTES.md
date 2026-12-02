@@ -683,3 +683,17 @@ despacho no runtime conforme o overlay residente.
   "Restaurar padroes". Salvo como ctl_<nome>=tecla1,tecla2,botao no ini. Substitui a opcao "Setas e WASD controlam"
   (WASD e setas ja vem no analogico esquerdo por padrao; IJKL no direito; direcional no teclado numerico).
 - Visual compartilhado (ps2_ui.cpp): fonte, brilho, fundo, barra de selecao e guia de botoes do menu e do shell.
+
+## Velocidade do VU1 (2026-12-02 tarde)
+- Medicao com nomes de bloco: tools/sample_profile.py --map <ps2EntryRunner.map> (link com /MAP; o PDB deste build
+  so tem simbolos publicos e o dbghelp nao acha linhas nem funcoes estaticas). Na cutscene a Vu1Thread fica 94-97%
+  ocupada e a GameThread espera ~30% no VIF1_STAT. Custo espalhado: fmacv ~19%, blocos do programa a91f ~35%,
+  commitDueSlow ~8-9%, processVIF1Data ~4,5%, despacho ~4%.
+- Feito (exato: 220-360 mil programas, 0 diferencas): FMAC com caminho comum em linha (fmacvFast; casos de borda
+  chamam o fmacv completo), fila de flags de 64 entradas com commit so perto de cheia, normalizacao pulada para
+  operandos sabidamente normalizados no bloco (resultados de FMAC e VF0; ~1400 de ~2140 nv() viraram load),
+  varredura de SIGNAL/FINISH pulando tags sem A+D, copia do XGKICK em blocos, contador de FSSET no lugar da busca na
+  fila (a fila maior tinha piorado o commitQSlow).
+- Resultado: cutscene ~41 -> ~43-44 vps (run360). Ganho pequeno: o custo e por instrucao do VU1 e esta espalhado.
+  Para 60 vps precisa reescrever o recompilador do VU1 (registradores em variaveis locais por bloco, esperas do
+  pipeline calculadas na geracao, flags so onde ha leitor).

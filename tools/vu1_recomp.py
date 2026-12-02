@@ -9,6 +9,7 @@ supported set is still generated but its unsupported pairs abort the run (PS2X_V
 The generated code is derived from game data: it lives in src/runner (not in the public repository).
 """
 import os
+import re
 import struct
 import sys
 
@@ -87,12 +88,31 @@ class Gen:
                 for k in ks:
                     out.append(f"            C[{k}] = vu1rc::N(st.acc[{k}]);")
 
+        def known(key_reg, mask):
+            norm = getattr(self, "_norm", set())
+            if key_reg == 0:
+                return True
+            return all(((key_reg, k) in norm) for k in lanes_of(mask))
+
+        def lean(expr):
+            # nv(st.vf[r]) -> plain load when the dest lanes of r are known normalized; N(st.vf[r][l]) likewise.
+            expr = re.sub(r"vu1rc::nv\(st\.vf\[(\d+)\]\)",
+                          lambda m: f"_mm_loadu_ps(st.vf[{m.group(1)}])" if known(int(m.group(1)), dest) else m.group(0), expr)
+            expr = re.sub(r"vu1rc::N\(st\.vf\[(\d+)\]\[(\d)\]\)",
+                          lambda m: f"st.vf[{m.group(1)}][{m.group(2)}]"
+                          if known(int(m.group(1)), LANES[int(m.group(2))][1]) else m.group(0), expr)
+            return expr
+
         def vfmac(kind, b_vec, need_acc):
             if "st.q" in b_vec:
                 p.reads_q = True
-            acc_vec = "vu1rc::nv(st.acc)" if need_acc else "_mm_setzero_ps()"
+            norm = getattr(self, "_norm", set())
+            acc_known = all((("acc", k) in norm) for k in lanes_of(dest))
+            acc_vec = ("_mm_loadu_ps(st.acc)" if acc_known else "vu1rc::nv(st.acc)") if need_acc else "_mm_setzero_ps()"
+            b_vec = lean(b_vec)
             nf = ", false" if p.pc in self.noflag else ""
-            out.append(f"            _mm_store_ps(R, vu1rc::fmacv<vu1rc::Op::{kind}, {dest}{nf}>(c, vu1rc::nv(st.vf[{fs}]), {b_vec}, {acc_vec}));")
+            a_vec = lean(f"vu1rc::nv(st.vf[{fs}])")
+            out.append(f"            _mm_store_ps(R, vu1rc::fmacvFast<vu1rc::Op::{kind}, {dest}{nf}>(c, {a_vec}, {b_vec}, {acc_vec}));")
 
         fmac_ops = {0: "Add", 1: "Sub", 2: "Madd", 3: "Msub", 6: "Mul"}
         if op < 0x1C and (op >> 2) in fmac_ops:  # bc forms (MAX/MINI handled below)
@@ -436,6 +456,7 @@ class Gen:
 
     def emit_pair(self, p, out, blk, ind="        "):
         body = []
+        self._norm = blk.setdefault("n", set())
         if p.dbit or p.tbit:
             p.unsupported = p.unsupported or "D/T bit"
         uw = self.upper(p, body)
@@ -485,17 +506,23 @@ class Gen:
                 out.extend(self.vf_writeback(ind, reg, dest, lat, "R"))
                 for k in lanes_of(dest):
                     blk["w"][("vf", reg, k)] = (k_now, lat)
+                    if kind == "vf":
+                        blk["n"].add((reg, k))
+                    else:
+                        blk["n"].discard((reg, k))
             elif kind == "acc":
                 for k, (_, bit) in enumerate(LANES):
                     if dest & bit:
                         out.append(f"{ind}        st.acc[{k}] = R[{k}]; c.accRdy[{k}] = cyc + 1;")
                         blk["w"][("acc", k)] = (k_now, 1)
+                        blk["n"].add(("acc", k))
         if lres["vf"]:
             reg, dest, lat, src = lres["vf"]
             if reg != 0 and reg != upper_reg:
                 out.extend(self.vf_writeback(ind, reg, dest, lat, src))
                 for k in lanes_of(dest):
                     blk["w"][("vf", reg, k)] = (k_now, lat)
+                    blk["n"].discard((reg, k))
         if lres["vi"] and lres["vi"][0] != 0:
             reg, lat, quirk = lres["vi"]
             if quirk:
@@ -636,7 +663,7 @@ class Gen:
                 cur.append(f"        c.cyc = cyc; return {next_pc:#x}u;")
                 cur.append("}")
 
-        blk = {"k": 0, "w": {}}
+        blk = {"k": 0, "w": {}, "n": set()}
         open_pc = None
         for pc in range(0, 0x4000, 8):
             p = self.pair_at(pc)
@@ -645,12 +672,12 @@ class Gen:
                     close_block(pc)
                 open_block(pc)
                 open_pc = pc
-                blk = {"k": 0, "w": {}}
+                blk = {"k": 0, "w": {}, "n": set()}
             if cur is None:
                 continue  # not reachable before the first block start
             out = cur
             if p.ebit:
-                inline = {"k": blk["k"], "w": dict(blk["w"])}
+                inline = {"k": blk["k"], "w": dict(blk["w"]), "n": set(blk["n"])}
                 lres = self.emit_pair(p, out, inline)
                 q = self.pair_at((pc + 8) & 0x3FFF)
                 qres = self.emit_pair(q, out, inline)
@@ -658,7 +685,7 @@ class Gen:
                     out.append(f"        c.cyc = cyc; c.unsupported = true; st.pc = {pc:#x}u; return {pc:#x}u; // branch at E-bit")
                     continue
                 out.append(f"        c.cyc = cyc; vu1rc::flush(c); st.pc = {(pc + 16) & 0x3FFF:#x}u; return 0x10000u | {(pc + 16) & 0x3FFF:#x}u;")
-                blk = {"k": 0, "w": {}}
+                blk = {"k": 0, "w": {}, "n": set()}
                 continue
             lres = self.emit_pair(p, out, blk)
             br = lres["branch"]
@@ -670,7 +697,7 @@ class Gen:
             if q.ebit:
                 out.append(f"        c.cyc = cyc; c.unsupported = true; st.pc = {pc:#x}u; return {pc:#x}u; // E-bit in delay slot")
                 continue
-            inline = {"k": blk["k"], "w": dict(blk["w"])}
+            inline = {"k": blk["k"], "w": dict(blk["w"]), "n": set(blk["n"])}
             qres = self.emit_pair(q, out, inline)
             if qres["branch"]:
                 out.append(f"        c.cyc = cyc; c.unsupported = true; st.pc = {pc:#x}u; return {pc:#x}u; // branch in delay slot")
@@ -683,7 +710,7 @@ class Gen:
                 out.append(f"        c.cyc = cyc; return {var} ? {target:#x}u : {after:#x}u;")
             else:
                 out.append(f"        c.cyc = cyc; return {var};")
-            blk = {"k": 0, "w": {}}
+            blk = {"k": 0, "w": {}, "n": set()}
         if cur is not None:
             close_block(0)
         lines = []

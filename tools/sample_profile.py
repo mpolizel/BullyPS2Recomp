@@ -16,7 +16,15 @@ import sys
 import time
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-dbghelp = ctypes.WinDLL("dbghelp", use_last_error=True)
+# The Debugging Tools' dbghelp reads current PDBs (line tables included); the system one may be older.
+_DBGHELP_CANDIDATES = ["C:/Program Files (x86)/Windows Kits/10/Debuggers/x64/dbghelp.dll", "dbghelp"]
+dbghelp = None
+for _cand in _DBGHELP_CANDIDATES:
+    try:
+        dbghelp = ctypes.WinDLL(_cand, use_last_error=True)
+        break
+    except OSError:
+        continue
 
 TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD = 0x2, 0x4
 PROCESS_ALL = 0x1F0FFF
@@ -149,6 +157,8 @@ def main():
                     help="caminha a pilha (StackWalk64) e agrega as cadeias de funcoes do jogo (FUN_/entry_/ovl_)")
     ap.add_argument("--hoststacks", default="", help="com --stacks: agrega as cadeias de funcoes do runtime das amostras cuja funcao mais interna contem este texto (* = todas)")
     ap.add_argument("--inclusive", action="store_true", help="com --stacks: tempo inclusivo por funcao (amostras em que ela aparece em qualquer ponto da pilha)")
+    ap.add_argument("--map", default="", help="arquivo .map do link (/MAP): resolve os enderecos com as funcoes estaticas tambem")
+    ap.add_argument("--lines", default="", help="linhas de codigo-fonte mais amostradas das funcoes cujo nome contem este texto")
     ap.add_argument("--name", default="", help="amostra a thread com este nome (GetThreadDescription) em vez da mais ocupada")
     ap.add_argument("--threads", action="store_true", help="so lista o uso de CPU por thread (com nome) e sai")
     a = ap.parse_args()
@@ -182,11 +192,67 @@ def main():
         time.sleep(period)
 
     funcs = collections.Counter()
-    for rip, n in rips.items():
-        funcs[sym.name(rip)] += n
+    if a.map:
+        import bisect, re
+        entries = []
+        preferred = 0x140000000
+        pat = re.compile(r"^\s*[0-9a-fA-F]{4}:[0-9a-fA-F]{8}\s+(\S+)\s+([0-9a-fA-F]{16})")
+        for line in open(a.map, encoding="ascii", errors="replace"):
+            if "Preferred load address is" in line:
+                preferred = int(line.split()[-1], 16)
+            m = pat.match(line)
+            if m:
+                entries.append((int(m.group(2), 16), m.group(1)))
+        entries.sort()
+        addrs = [e[0] for e in entries]
+        get_base = dbghelp.SymGetModuleBase64
+        get_base.restype = ctypes.c_uint64
+        get_base.argtypes = [wt.HANDLE, ctypes.c_uint64]
+        for rip, n in rips.items():
+            base = get_base(hproc, rip)
+            name = None
+            if base:
+                va = rip - base + preferred
+                i = bisect.bisect_right(addrs, va) - 1
+                if i >= 0:
+                    name = entries[i][1]
+            funcs[name or sym.name(rip)] += n
+    else:
+        for rip, n in rips.items():
+            funcs[sym.name(rip)] += n
     print(f"pid {pid} thread {tid}: {samples} amostras em {a.seconds:.0f} s")
     for name, n in funcs.most_common(a.top):
         print(f"{100.0 * n / max(1, samples):6.2f}%  {n:6d}  {name}")
+    if a.lines:
+        # IMAGEHLP_LINE64 (x64): SizeOfStruct@0, Key@8, LineNumber@16, FileName@24, Address@32; 40 bytes.
+        get_line = dbghelp.SymGetLineFromAddr64
+        get_line.argtypes = [wt.HANDLE, ctypes.c_uint64, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
+        line_buf = (ctypes.c_byte * 40)()
+        lines = collections.Counter()
+        total = 0
+        for rip, n in rips.items():
+            if a.lines not in sym.name(rip):
+                continue
+            total += n
+            ctypes.memset(line_buf, 0, 40)
+            ctypes.c_uint32.from_buffer(line_buf, 0).value = 40
+            disp = wt.DWORD()
+            if get_line(hproc, rip, ctypes.byref(disp), ctypes.addressof(line_buf)):
+                number = ctypes.c_uint32.from_buffer(line_buf, 16).value
+                fname = ctypes.c_char_p(ctypes.c_uint64.from_buffer(line_buf, 24).value).value.decode("ascii", "replace")
+                lines[(fname, number)] += n
+            else:
+                lines[("?", 0)] += n
+        cache = {}
+        print(f"== linhas ({total} amostras em funcoes com '{a.lines}')")
+        for (fname, number), n in lines.most_common(a.top):
+            if fname not in cache:
+                try:
+                    cache[fname] = open(fname, encoding="utf-8", errors="replace").read().splitlines()
+                except OSError:
+                    cache[fname] = []
+            src = cache[fname][number - 1].strip() if 0 < number <= len(cache[fname]) else ""
+            print(f"{100.0 * n / max(1, total):6.2f}%  {os.path.basename(fname)}:{number}  {src[:110]}")
 
 
 GUEST_PREFIXES = ("FUN_", "entry_", "ovl_", "thunk_")
