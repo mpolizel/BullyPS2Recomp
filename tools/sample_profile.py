@@ -148,6 +148,7 @@ def main():
     ap.add_argument("--stacks", action="store_true",
                     help="caminha a pilha (StackWalk64) e agrega as cadeias de funcoes do jogo (FUN_/entry_/ovl_)")
     ap.add_argument("--hoststacks", default="", help="com --stacks: agrega as cadeias de funcoes do runtime das amostras cuja funcao mais interna contem este texto (* = todas)")
+    ap.add_argument("--inclusive", action="store_true", help="com --stacks: tempo inclusivo por funcao (amostras em que ela aparece em qualquer ponto da pilha)")
     ap.add_argument("--name", default="", help="amostra a thread com este nome (GetThreadDescription) em vez da mais ocupada")
     ap.add_argument("--threads", action="store_true", help="so lista o uso de CPU por thread (com nome) e sai")
     a = ap.parse_args()
@@ -229,6 +230,11 @@ def stacks_mode(a, pid, hproc, tid, hthr, sym):
             k32.ResumeThread(hthr)
         samples += 1
         names = [sym.name(pc).split("_0x")[0] for pc in pcs]
+        if a.inclusive:
+            for n in set(names):
+                chains[n] += 1
+            time.sleep(1.0 / a.rate)
+            continue
         if a.hoststacks:
             if names and (a.hoststacks == "*" or a.hoststacks in names[0]):
                 host = [n for n in names if not n.startswith(GUEST_PREFIXES)][:10]

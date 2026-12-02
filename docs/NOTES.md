@@ -606,3 +606,33 @@ despacho no runtime conforme o overlay residente.
   tambem grava arestas de chamada (origem -> alvo) por janela em <PS2X_SNAP>/edgesNNNN.txt; PS2X_GIF_DUMP agora fica
   em GS::processGIFPacket + atalhos nativos (o gancho antigo so via o arbitro: faltavam HUD/PATH3 e o XGKICK do
   worker) e grava <dump>.tags (pc/ra do EE por pacote), que o tools/gs_draws.py mostra.
+
+## Velocidade e resolucao (2026-12-01 noite)
+- Medicao (sample_profile.py --stacks --inclusive, novo: tempo inclusivo por funcao): na jogabilidade a Vu1Thread
+  (VU1 + entrega ao paraLLEl-GS) e o caminho critico; a GameThread espera ela no VIF1_STAT (sceGsSyncPath, mascara
+  FQC|VPS) e o VU1 espera trabalho do jogo.
+- Ganhos pequenos e exatos (VU1 conferido: 380 mil programas, 0 diferencas): escrita de VF no codigo VU1 gerado
+  como um store vetorial (antes 4 stores escalares + load de 16 bytes = falha de store forwarding); contas dos
+  timers do EE com divisor constante; o lock do GS GPU solto antes de esperar a copia de volta.
+- IOP: ~93% das instrucoes eram uma thread do AUDVAG.IRX em espera ativa (fila + relogio, sem dormir). Novo: pulo
+  de espera ociosa no IOP (iop_emulator.cpp): uma thread que roda 4096 instrucoes sem efeito colateral (escrita fora
+  da propria pilha, acesso a hardware ou import HLE alem do relogio) e sem IRQ pendente dorme ate o proximo evento,
+  como se estivesse ociosa. IOP 25 mi -> 1,8 mi instrucoes/s, audio no mesmo ritmo. Nao acelerou o jogo (nao era o
+  gargalo), mas libera CPU. PS2X_IOP_SPIN_SKIP=0 desliga; PS2X_IOP_PC_STATS=1 mostra as regioes mais executadas.
+- Thread propria para o GS (gs_gpu_backend.cpp, GsFeedThread): o VU1 so enfileira os pacotes GIF/registradores;
+  outra thread os entrega ao paraLLEl-GS em ordem. Leituras de estado do GS e o Present esperam o que foi enfileirado
+  antes delas. Modo 2x: jogabilidade ~30 -> ~41-50 vps (run320). PS2X_GS_THREAD=0 volta ao modo antigo.
+- Resolucao (fase 1): PS2X_GS_SSAA=4|8|16 liga o supersampling do paraLLEl-GS com saida em resolucao dobrada
+  (1280x896); janela e textura acompanham. Bug achado: copyLatchedHostPresentationFrame supunha linhas de 640 px.
+  Limite conhecido: efeitos que o jogo copia de uma parte da tela para outra podem ficar na resolucao original.
+- Apresentacao direta (fase 2, padrao com PS2X_GS=gpu; PS2X_GS_SHARE=0 desliga): o scanout e copiado numa imagem
+  Vulkan exportada (memoria externa) que o OpenGL da janela importa como textura; semaforos nos dois sentidos. Sem a
+  volta pela CPU. Pegadinha (NVIDIA): a textura GL tem de ser criada por DSA com GL_TEXTURE_TILING_EXT =
+  GL_OPTIMAL_TILING_EXT antes do glTextureStorageMem2DEXT, senao le zeros sem erro; reimportar apos mudanca de
+  tamanho dava GL_OUT_OF_MEMORY, entao a imagem e unica (640x512 ou 1280x1024) e o quadro vai no canto.
+  PS2X_GS_SHARE_CHECK=1 compara os pixels dos dois lados a cada 300 quadros.
+- Ampliacao para a janela (fase 3): quando a janela e maior que a imagem, Catmull-Rom (9 taps) ate o tamanho da
+  janela e depois o RCAS do FSR 1 (nitidez adaptativa) em resolucao final. PS2X_UPSCALE=0 desliga,
+  PS2X_SHARPNESS=<stops> (0 = mais forte, padrao 0.25). F11 = tela cheia sem borda; PS2X_WINDOW=LxA define o
+  tamanho inicial (uma janela maior que a tela e encolhida pelo Windows e a imagem saiu cortada embaixo, run327).
+- DLSS: nao usado; precisa de vetores de movimento, profundidade e jitter que o jogo do PS2 nao fornece.

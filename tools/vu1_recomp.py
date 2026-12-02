@@ -482,10 +482,9 @@ class Gen:
             kind, reg, dest, lat = uw
             if kind in ("vf", "vfraw") and reg != 0:
                 upper_reg = reg
-                for k, (_, bit) in enumerate(LANES):
-                    if dest & bit:
-                        out.append(f"{ind}        st.vf[{reg}][{k}] = R[{k}]; c.vfRdy[{reg}][{k}] = cyc + {lat};")
-                        blk["w"][("vf", reg, k)] = (k_now, lat)
+                out.extend(self.vf_writeback(ind, reg, dest, lat, "R"))
+                for k in lanes_of(dest):
+                    blk["w"][("vf", reg, k)] = (k_now, lat)
             elif kind == "acc":
                 for k, (_, bit) in enumerate(LANES):
                     if dest & bit:
@@ -494,10 +493,9 @@ class Gen:
         if lres["vf"]:
             reg, dest, lat, src = lres["vf"]
             if reg != 0 and reg != upper_reg:
-                for k, (_, bit) in enumerate(LANES):
-                    if dest & bit:
-                        out.append(f"{ind}        st.vf[{reg}][{k}] = {src}[{k}]; c.vfRdy[{reg}][{k}] = cyc + {lat};")
-                        blk["w"][("vf", reg, k)] = (k_now, lat)
+                out.extend(self.vf_writeback(ind, reg, dest, lat, src))
+                for k in lanes_of(dest):
+                    blk["w"][("vf", reg, k)] = (k_now, lat)
         if lres["vi"] and lres["vi"][0] != 0:
             reg, lat, quirk = lres["vi"]
             if quirk:
@@ -512,6 +510,25 @@ class Gen:
         out.append(f"{ind}}}")
         blk["k"] += 1
         return lres
+
+    @staticmethod
+    def vf_writeback(ind, reg, dest, lat, src):
+        """Writes the dest lanes of src into VF reg as one vector store: per-lane stores followed by the next
+        pair's 16-byte load of the register failed store-to-load forwarding (a stall on nearly every pair)."""
+        lanes = lanes_of(dest)
+        if not lanes:
+            return []
+        value = f"_mm_load_ps({src})"
+        if len(lanes) < 4:
+            imm = sum(1 << k for k in lanes)
+            value = f"_mm_blend_ps(_mm_loadu_ps(st.vf[{reg}]), {value}, {imm})"
+        lines = [f"{ind}        _mm_storeu_ps(st.vf[{reg}], {value});"]
+        if len(lanes) == 4:
+            lines.append(f"{ind}        _mm256_storeu_si256(reinterpret_cast<__m256i *>(c.vfRdy[{reg}]), "
+                         f"_mm256_set1_epi64x(static_cast<int64_t>(cyc + {lat})));")
+        else:
+            lines.append(f"{ind}        " + " ".join(f"c.vfRdy[{reg}][{k}] = cyc + {lat};" for k in lanes))
+        return lines
 
     def pair_at(self, pc):
         lo, up = struct.unpack_from("<II", self.code, pc)
