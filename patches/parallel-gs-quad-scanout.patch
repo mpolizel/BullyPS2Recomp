@@ -1,5 +1,19 @@
+diff --git a/gs/gs_interface.cpp b/gs/gs_interface.cpp
+index ea00016..e4b045c 100644
+--- a/gs/gs_interface.cpp
++++ b/gs/gs_interface.cpp
+@@ -234,7 +234,8 @@ void GSInterface::flush_render_pass(FlushReason reason)
+ 				// If a channel is considered "odd" w.r.t. masking, force single-sampled rendering.
+ 				// Don't apply this fixup for 24/32-bit bpp, since there are no reasonable shuffle effects
+ 				// that operate on those bit-depths. Try to avoid false positives.
+-				if ((sampling_rate_x_log2 || sampling_rate_y_log2) && pass.channel_shuffle)
++				if ((sampling_rate_x_log2 || sampling_rate_y_log2) && pass.channel_shuffle &&
++				    !hacks.super_sample_channel_shuffle)
+ 				{
+ 					pass.sampling_rate_x_log2 = 0;
+ 					pass.sampling_rate_y_log2 = 0;
 diff --git a/gs/gs_interface.hpp b/gs/gs_interface.hpp
-index 9f05da8..bcee9ff 100644
+index 9f05da8..83c0ed3 100644
 --- a/gs/gs_interface.hpp
 +++ b/gs/gs_interface.hpp
 @@ -192,6 +192,10 @@ struct VSyncInfo
@@ -13,6 +27,19 @@ index 9f05da8..bcee9ff 100644
  	// If using interlaced, defer any attempt to deinterlace and just return the raw output as-is with phase information.
  	// User is responsible for deinterlacing in whatever way is appropriate.
  	bool skip_deinterlace;
+@@ -228,6 +232,12 @@ struct Hacks
+ 	// This can lead to much improved image quality, but is not accurate and could cause issues in some odd cases.
+ 	bool backbuffer_promotion = false;
+ 
++	// Keeps super-sampling on render passes detected as 16-bit channel shuffles (16-bit view of a 32-bit frame
++	// buffer with a write mask). Some games (e.g. writing only the top bit of each 16-bit half every frame) run
++	// such a pass over the whole screen, which otherwise collapses all samples to one and disables SSAA entirely.
++	// Per-sample writes stay consistent as long as the slices are written at the same rate.
++	bool super_sample_channel_shuffle = false;
++
+ 	// Try to detect some render passes with extreme overlapping blending.
+ 	// This can happen for fogging effects which will end up running with super-sampling
+ 	// despite most likely not making any difference for the visual output.
 diff --git a/gs/gs_renderer.cpp b/gs/gs_renderer.cpp
 index dbe032d..55b598a 100644
 --- a/gs/gs_renderer.cpp

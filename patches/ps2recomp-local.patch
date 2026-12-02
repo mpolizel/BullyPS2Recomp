@@ -5286,10 +5286,10 @@ index 9281d5f..3713b66 100644
          m_backend->WriteVram(psm, base, bw, x, y, value);
 diff --git a/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp
 new file mode 100644
-index 0000000..3f93acf
+index 0000000..4eafb9c
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp
-@@ -0,0 +1,1055 @@
+@@ -0,0 +1,1075 @@
 +#include "runtime/gs/gs_gpu_backend.h"
 +
 +#include <atomic>
@@ -5316,8 +5316,9 @@ index 0000000..3f93acf
 +        return 1u;
 +    }
 +
-+    // Render targets the game samples as textures keep their samples too (PS2X_GS_SSAA_TEXTURES at startup, then
-+    // GSGpuBackendSetSsaaTextures).
++    // Render targets the game samples as textures keep their samples too (on by default; PS2X_GS_SSAA_TEXTURES=0 at
++    // startup turns it off, then GSGpuBackendSetSsaaTextures). Bully copies its frame through a texture: without this
++    // the copy drops every sample.
 +    std::atomic<int> s_ssTextures{-1};
 +    bool ssaaTexturesSetting()
 +    {
@@ -5325,10 +5326,23 @@ index 0000000..3f93acf
 +        if (v < 0)
 +        {
 +            const char *e = std::getenv("PS2X_GS_SSAA_TEXTURES");
-+            v = (e && e[0] == '1') ? 1 : 0;
++            v = (e && e[0] == '0') ? 0 : 1;
 +            s_ssTextures.store(v, std::memory_order_relaxed);
 +        }
 +        return v != 0;
++    }
++
++    // Keep super-sampling on 16-bit channel-shuffle passes (paraLLEl-GS demotes them to one sample). Bully runs one
++    // over the whole frame every frame (FRAME PSMCT16S with FBMSK 0x3fff on the display buffer), which collapsed
++    // every pixel's samples: SSAA had no effect at all. PS2X_GS_SS_SHUFFLE=0 restores the default demotion.
++    bool ssShuffleSetting()
++    {
++        static const bool on = []
++        {
++            const char *e = std::getenv("PS2X_GS_SS_SHUFFLE");
++            return !(e && e[0] == '0');
++        }();
++        return on;
 +    }
 +
 +    // Current rate: PS2X_GS_SSAA at startup, then whatever the options menu sets (GSGpuBackendSetSsaa).
@@ -5472,7 +5486,7 @@ index 0000000..3f93acf
 +        if (v < 0)
 +        {
 +            const char *e = std::getenv("PS2X_GS_BILINEAR");
-+            v = (e && e[0] == '1') ? 1 : 0;
++            v = (e && e[0] == '0') ? 0 : 1;
 +            s_forceBilinear.store(v, std::memory_order_relaxed);
 +        }
 +        return v != 0;
@@ -5588,6 +5602,11 @@ index 0000000..3f93acf
 +            {
 +                std::fprintf(stderr, "[gs-gpu] paraLLEl-GS init failed\n");
 +                return false;
++            }
++            {
++                ParallelGS::Hacks hacks = {};
++                hacks.super_sample_channel_shuffle = ssShuffleSetting();
++                m_iface.set_hacks(hacks);
 +            }
 +            // PS2X_GS_THREAD=0 feeds paraLLEl-GS on the caller's thread (the VU1 worker) as before.
 +            const char *threadSetting = std::getenv("PS2X_GS_THREAD");
@@ -5865,6 +5884,7 @@ index 0000000..3f93acf
 +            ParallelGS::Hacks hacks = {};
 +            hacks.backbuffer_promotion = promotion;
 +            hacks.disable_mipmaps = lod0;
++            hacks.super_sample_channel_shuffle = ssShuffleSetting();
 +            m_iface.set_hacks(hacks);
 +            std::fprintf(stderr, "[gs-gpu] hacks: backbuffer promotion %s, LOD0 textures %s\n", promotion ? "on" : "off", lod0 ? "on" : "off");
 +        }
@@ -9262,7 +9282,7 @@ index 8590f14..a532045 100644
      data[2] = static_cast<uint8_t>(btns & 0xFF);
      data[3] = static_cast<uint8_t>(btns >> 8);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..fdb76bf 100644
+index e60e0ba..6124d24 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,4 @@
@@ -9339,7 +9359,7 @@ index e60e0ba..fdb76bf 100644
  
      constexpr uint32_t COP0_CAUSE_EXCCODE_MASK = 0x0000007Cu;
      constexpr uint32_t COP0_CAUSE_BD = 0x80000000u;
-@@ -377,6 +408,315 @@ namespace
+@@ -377,6 +408,343 @@ namespace
      }
  }
  
@@ -9610,10 +9630,38 @@ index e60e0ba..fdb76bf 100644
 +            SetTextureFilter(source, TEXTURE_FILTER_BILINEAR);
 +            const float texSize[2] = {static_cast<float>(source.width), static_cast<float>(source.height)};
 +            const float ratio[2] = {srcW / dstRect.width, srcH / dstRect.height};
++            // With the upscale option on, the reduced image also gets the RCAS pass (the game's textures are small
++            // and magnified, so the 4x image is soft even where it has no aliasing left).
++            const bool sharpen = OptionsMenu::upscaleEnabled();
++            if (sharpen && (st.target.id == 0u || st.target.texture.width != w || st.target.texture.height != h))
++            {
++                if (st.target.id != 0u)
++                    UnloadRenderTexture(st.target);
++                st.target = LoadRenderTexture(w, h);
++                SetTextureFilter(st.target.texture, TEXTURE_FILTER_POINT);
++            }
++            if (sharpen)
++            {
++                BeginTextureMode(st.target);
++                ClearBackground(BLACK);
++            }
 +            BeginShaderMode(st.downscale);
 +            SetShaderValue(st.downscale, st.dsTexSize, texSize, SHADER_UNIFORM_VEC2);
 +            SetShaderValue(st.downscale, st.dsRatio, ratio, SHADER_UNIFORM_VEC2);
-+            DrawTexturePro(source, sRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++            DrawTexturePro(source, sRect,
++                           sharpen ? Rectangle{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)} : dstRect,
++                           Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++            EndShaderMode();
++            if (!sharpen)
++                return;
++            EndTextureMode();
++            st.sharpness = std::exp2(-std::max(0.0f, OptionsMenu::sharpnessStops()));
++            const float targetSize[2] = {static_cast<float>(w), static_cast<float>(h)};
++            BeginShaderMode(st.rcas);
++            SetShaderValue(st.rcas, st.rcasTexSize, targetSize, SHADER_UNIFORM_VEC2);
++            SetShaderValue(st.rcas, st.rcasSharpness, &st.sharpness, SHADER_UNIFORM_FLOAT);
++            DrawTexturePro(st.target.texture, Rectangle{0.0f, 0.0f, static_cast<float>(w), -static_cast<float>(h)},
++                           Rectangle{dstRect.x, dstRect.y, static_cast<float>(w), static_cast<float>(h)}, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
 +            EndShaderMode();
 +            return;
 +        }
@@ -9655,7 +9703,7 @@ index e60e0ba..fdb76bf 100644
  static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
  {
      static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
-@@ -388,7 +728,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -388,7 +756,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      static uint32_t s_lastHeight = 0u;
      static bool s_hasUploadedFrame = false;
      static std::vector<uint8_t> s_scratch;
@@ -9667,15 +9715,13 @@ index e60e0ba..fdb76bf 100644
  
      const uint64_t currentTick = rt->eeScheduler().currentVSyncTick();
      // PS2X_PERF_LOG=1 prints guest vblanks/s against host frames/s every 5 s, so a
-@@ -446,10 +789,34 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -446,10 +817,34 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          s_lastPresentationTick = currentTick;
          s_hasLatchedInitialFrame = true;
      }
 -    else if (s_hasUploadedFrame)
 +    if (s_gpuShare)
-     {
--        outWidth = (s_lastWidth != 0u) ? s_lastWidth : FB_WIDTH;
--        outHeight = (s_lastHeight != 0u) ? s_lastHeight : DEFAULT_DISPLAY_HEIGHT;
++    {
 +        static uint32_t s_sharedWidth = 0u, s_sharedHeight = 0u;
 +        uint32_t texId = 0u, texWidth = 0u, texHeight = 0u, sharedWidth = 0u, sharedHeight = 0u;
 +        if (needsLatch && GSGpuShareTakeFrame(texId, texWidth, texHeight, sharedWidth, sharedHeight))
@@ -9699,13 +9745,15 @@ index e60e0ba..fdb76bf 100644
 +    }
 +    s_drawShared = false;
 +    if (!needsLatch && s_hasUploadedFrame)
-+    {
+     {
+-        outWidth = (s_lastWidth != 0u) ? s_lastWidth : FB_WIDTH;
+-        outHeight = (s_lastHeight != 0u) ? s_lastHeight : DEFAULT_DISPLAY_HEIGHT;
 +        outWidth = (s_lastWidth != 0u) ? s_lastWidth : fbWidth;
 +        outHeight = (s_lastHeight != 0u) ? s_lastHeight : DEFAULT_DISPLAY_HEIGHT * s_fbScale;
          return;
      }
  
-@@ -466,11 +833,11 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -466,11 +861,11 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                                                     &sourceFbp,
                                                     &usedPreferredDisplaySource))
      {
@@ -9720,7 +9768,7 @@ index e60e0ba..fdb76bf 100644
          s_lastWidth = outWidth;
          s_lastHeight = outHeight;
          s_hasUploadedFrame = true;
-@@ -532,10 +899,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -532,10 +927,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      std::fill(s_uploadBuffer.begin(), s_uploadBuffer.end(), 0u);
      if (!s_scratch.empty() && width != 0u && height != 0u)
      {
@@ -9734,7 +9782,7 @@ index e60e0ba..fdb76bf 100644
          const size_t copyRowBytes = static_cast<size_t>(copyWidth) * 4u;
          for (uint32_t y = 0; y < copyHeight; ++y)
          {
-@@ -550,6 +917,32 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -550,6 +945,32 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          }
      }
  
@@ -9767,7 +9815,7 @@ index e60e0ba..fdb76bf 100644
      UpdateTexture(tex, s_uploadBuffer.data());
      outWidth = width;
      outHeight = height;
-@@ -582,8 +975,8 @@ PS2Runtime::PS2Runtime()
+@@ -582,8 +1003,8 @@ PS2Runtime::PS2Runtime()
      m_guestHeapLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
      m_guestHeapSuggestedBase = kGuestHeapDefaultBase;
      m_guestHeapConfigured = false;
@@ -9778,7 +9826,7 @@ index e60e0ba..fdb76bf 100644
  }
  
  void PS2Runtime::setDebugUiCallbacks(DebugUiCallback initCallback,
-@@ -749,10 +1142,153 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -749,10 +1170,153 @@ bool PS2Runtime::syncCoreSubsystems()
      }
  
      m_gs.init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
@@ -9935,7 +9983,7 @@ index e60e0ba..fdb76bf 100644
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -763,14 +1299,19 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -763,14 +1327,19 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -9960,7 +10008,7 @@ index e60e0ba..fdb76bf 100644
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -781,13 +1322,18 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -781,13 +1350,18 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -9983,7 +10031,7 @@ index e60e0ba..fdb76bf 100644
      resetIop();
      m_vu0.reset();
      m_vu1.reset();
-@@ -799,6 +1345,7 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -799,6 +1373,7 @@ bool PS2Runtime::syncCoreSubsystems()
  
  bool PS2Runtime::initialize(const char *title)
  {
@@ -9991,7 +10039,7 @@ index e60e0ba..fdb76bf 100644
      try
      {
          if (!m_memory.initialize())
-@@ -806,18 +1353,49 @@ bool PS2Runtime::initialize(const char *title)
+@@ -806,18 +1381,49 @@ bool PS2Runtime::initialize(const char *title)
              std::cerr << "Failed to initialize PS2 memory" << std::endl;
              return false;
          }
@@ -10042,7 +10090,7 @@ index e60e0ba..fdb76bf 100644
          m_audioBackend.setAudioReady(IsAudioDeviceReady());
  #endif
          SetTargetFPS(60);
-@@ -1056,8 +1634,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1056,8 +1662,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
      {
          std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
          const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
@@ -10054,7 +10102,7 @@ index e60e0ba..fdb76bf 100644
      }
  
      LoadedModule module;
-@@ -1092,6 +1671,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1092,6 +1699,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
                                        m_cpuContext.pc,
                                        elfCrc32,
                                        elfCrc32Valid);
@@ -10062,7 +10110,7 @@ index e60e0ba..fdb76bf 100644
  
      RUNTIME_LOG("ELF file loaded successfully. Entry point: 0x" << std::hex << m_cpuContext.pc << std::dec);
      return true;
-@@ -1193,10 +1773,269 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
+@@ -1193,10 +1801,269 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
      return replaceFunction(address, func);
  }
  
@@ -10333,7 +10381,7 @@ index e60e0ba..fdb76bf 100644
  }
  
  const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
-@@ -1221,6 +2060,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
+@@ -1221,6 +2088,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
  PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
  {
      pushDispatchPc(address);
@@ -10376,7 +10424,7 @@ index e60e0ba..fdb76bf 100644
  
      uint32_t slot = 0u;
      if (generatedFunctionTableSlot(address, slot))
-@@ -1232,6 +2107,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
+@@ -1232,6 +2135,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
          }
      }
  
@@ -10391,7 +10439,7 @@ index e60e0ba..fdb76bf 100644
      std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
                << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
                << " tableEnd=0x" << g_ps2RecompiledFunctionTableEnd
-@@ -1431,6 +2314,11 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
+@@ -1431,6 +2342,11 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
      }
  }
  
@@ -10403,7 +10451,7 @@ index e60e0ba..fdb76bf 100644
  bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                                       R5900Context *ctx,
                                       uint32_t targetPc,
-@@ -1447,9 +2335,17 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1447,9 +2363,17 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      // this charge bounds straight-line call chains that have no local loop.
      if (m_eeScheduler && m_eeScheduler->checkpointDue(EeScheduler::kGuestDispatchCycles))
      {
@@ -10421,7 +10469,7 @@ index e60e0ba..fdb76bf 100644
      if (!isCall)
      {
          if (!hasFunction(targetPc))
-@@ -1487,6 +2383,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1487,6 +2411,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      const uint32_t entryPc = ctx->pc;
      targetFn(rdram, ctx, this);
  
@@ -10437,7 +10485,7 @@ index e60e0ba..fdb76bf 100644
      if (isStopRequested() || ctx->pc == 0u)
      {
          return false;
-@@ -1574,9 +2479,29 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
+@@ -1574,9 +2507,29 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
  
  void PS2Runtime::drainCompletedDmacHandlers(uint8_t *rdram)
  {
@@ -10469,7 +10517,7 @@ index e60e0ba..fdb76bf 100644
      }
  }
  
-@@ -2259,6 +3184,8 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
+@@ -2259,6 +3212,8 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
                                           uint32_t tadr,
                                           uint32_t chcr)
  {
@@ -10478,7 +10526,7 @@ index e60e0ba..fdb76bf 100644
      constexpr uint32_t D_PCR = 0x1000E020u;
      constexpr uint32_t D_STAT = 0x1000E010u;
      constexpr uint32_t GIF_TADR = 0x1000A030u;
-@@ -2317,7 +3244,12 @@ void PS2Runtime::postEeEvent(EeEvent event)
+@@ -2317,7 +3272,12 @@ void PS2Runtime::postEeEvent(EeEvent event)
  
  bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
  {
@@ -10492,7 +10540,7 @@ index e60e0ba..fdb76bf 100644
  }
  
  [[noreturn]] void PS2Runtime::eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc)
-@@ -2464,14 +3396,17 @@ void PS2Runtime::run()
+@@ -2464,14 +3424,17 @@ void PS2Runtime::run()
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
      // A blank image to use as a framebuffer
@@ -10511,7 +10559,7 @@ index e60e0ba..fdb76bf 100644
      {
          const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
          if (!asyncSetting || asyncSetting[0] != '0')
-@@ -2483,9 +3418,15 @@ void PS2Runtime::run()
+@@ -2483,9 +3446,15 @@ void PS2Runtime::run()
          }
      }
  
@@ -10527,7 +10575,7 @@ index e60e0ba..fdb76bf 100644
          try
          {
              m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
-@@ -2537,33 +3478,47 @@ void PS2Runtime::run()
+@@ -2537,33 +3506,47 @@ void PS2Runtime::run()
                                                 << " vif=" << curVif
                                                 << std::endl);
  

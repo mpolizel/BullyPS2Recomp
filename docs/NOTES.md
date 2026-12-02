@@ -750,3 +750,19 @@ despacho no runtime conforme o overlay residente.
     em vez de um bilinear so, que serrilhava. Ou seja, o 4x vira supersampling no tamanho exato da tela.
   - Velocidade: igual ao 2x (~50-60 vps no gameplay, RTX 5070). Ganho visivel moderado (texto, HUD e bordas mais
     limpos); o limite agora e a resolucao das texturas do proprio jogo. super_sampled_textures: sem diferenca visivel.
+- SSAA de verdade (2026-12-02, run387-398): medindo o scanout bruto (PS2X_GS_SHARE=0 + PS2X_GS_GPU_DEBUG), 100% dos
+  blocos 2x2 (modo 2x) e 4x4 (modo 4x) tinham as amostras iguais: o supersampling NUNCA teve efeito no Bully; o
+  "2x" era a imagem nativa ampliada. Duas causas, achadas com contagem de passes por FRAME e um shader de depuracao
+  que pinta pixels "sem amostras validas" (tudo vermelho) e outro que le as fatias sem olhar a marca:
+  1. Todo quadro o jogo desenha no buffer da tela pela vista de 16 bits (FRAME PSMCT16S, FBMSK 0x3fff: escreve so o
+     bit 15 de cada metade, isto e, G7 e A7). O paraLLEl-GS rebaixa esses passes de "channel shuffle" para uma
+     amostra. Novo hack no paraLLEl-GS: Hacks::super_sample_channel_shuffle (ligado; PS2X_GS_SS_SHUFFLE=0 desliga),
+     e o renderer ja preserva as amostras nesses passes (color_preserve_samples).
+  2. O jogo copia o quadro de outro buffer (fbp 0x118) para a tela como textura; textura lida em amostra unica
+     descarta as amostras. super_sampled_textures do paraLLEl-GS agora vem ligado (PS2X_GS_SSAA_TEXTURES=0 desliga).
+  - Resultado: 97% dos blocos 4x4 com amostras distintas; placa "BUS STOP" legivel na cutscene, bordas finas, muro e
+    grama com detalhe (runs/quad c_/g_ old x new). Velocidade parecida (~50-60 vps no gameplay, RTX 5070).
+  - A conclusao anterior ("degraus do HUD sao a arte das texturas"; "super_sampled_textures sem efeito") estava
+    errada: era a falta de SSAA. Nao ha passe de borrado no jogo (nenhum desenho le o proprio quadro de volta) e
+    quase todas as texturas tem MXL=0 (sem mipmaps), entao LOD/mipmap nao ajudam.
+  - Janela menor que a imagem: reducao por area (+ RCAS quando a ampliacao esta ligada).
