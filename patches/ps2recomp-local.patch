@@ -2815,10 +2815,10 @@ index d0fc95d..7d6d264 100644
                          inst.rd, inst.rt, inst.rt, shuffle_pattern);
                  }
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index 1d95b1f..301322c 100644
+index 1d95b1f..8bf4ebc 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
-@@ -384,6 +384,7 @@ add_library(ps2_runtime STATIC
+@@ -384,15 +384,18 @@ add_library(ps2_runtime STATIC
      src/lib/gs/ps2_gs_memory.cpp
      src/lib/gs/gs_frontend.cpp
      src/lib/gs/gs_cpu_backend.cpp
@@ -2826,7 +2826,10 @@ index 1d95b1f..301322c 100644
      src/lib/ps2_iop_host.cpp
      src/lib/ps2_memory.cpp
      src/lib/ps2_ipu.cpp
-@@ -393,6 +394,7 @@ add_library(ps2_runtime STATIC
+     src/lib/ps2_pad.cpp
++    src/lib/ps2_options_menu.cpp
+     src/lib/ps2_rom_device.cpp
+     src/lib/ps2_vfs.cpp
      src/lib/ps2_runtime.cpp
      src/lib/ps2_vif1_interpreter.cpp
      src/lib/vu/ps2_vu1_core.cpp
@@ -2834,7 +2837,7 @@ index 1d95b1f..301322c 100644
      src/lib/vu/ps2_vu1_upper.cpp
      src/lib/vu/ps2_vu1_lower.cpp
      src/lib/games_database.cpp
-@@ -452,6 +454,28 @@ elseif(EXISTS "${ROOT_MAIN_CPP}")
+@@ -452,6 +455,28 @@ elseif(EXISTS "${ROOT_MAIN_CPP}")
      list(APPEND RUNNER_SRC_FILES "${ROOT_MAIN_CPP}")
  endif()
  
@@ -2863,7 +2866,7 @@ index 1d95b1f..301322c 100644
  if(PS2X_IS_ANDROID)
      add_library(ps2EntryRunner SHARED
          ${RUNNER_SRC_FILES}
-@@ -464,7 +488,42 @@ else()
+@@ -464,7 +489,42 @@ else()
      )
  endif()
  
@@ -2907,7 +2910,7 @@ index 1d95b1f..301322c 100644
      set_target_properties(ps2EntryRunner PROPERTIES
          UNITY_BUILD ON
          UNITY_BUILD_BATCH_SIZE "${PS2X_RUNNER_UNITY_BUILD_BATCH_SIZE}"
-@@ -509,10 +568,27 @@ target_include_directories(ps2_runtime PUBLIC
+@@ -509,10 +569,32 @@ target_include_directories(ps2_runtime PUBLIC
  )
  
  target_link_libraries(ps2_runtime PUBLIC ps2_host_backend ffmpeg ps2_iop)
@@ -2931,6 +2934,11 @@ index 1d95b1f..301322c 100644
 +    # Default stack reserve for every thread (reserved, committed on use): recompiled VU1 programs are single huge
 +    # functions whose frames approach 1 MB.
 +    target_link_options(ps2EntryRunner PRIVATE "/STACK:16777216")
++endif()
++
++if(MSVC)
++    # Portuguese labels in UTF-8 string literals.
++    set_source_files_properties(src/lib/ps2_options_menu.cpp PROPERTIES COMPILE_OPTIONS "/utf-8")
 +endif()
  
  if(PS2X_ENABLE_DEBUG_UI AND NOT PS2X_IS_VITA AND NOT PS2X_IS_ANDROID)
@@ -2957,6 +2965,43 @@ index ba22f9b..6c2b214 100644
                      /OPT:REF # remove unreferenced
                      /OPT:ICF # fold identical COMDATs
                  >
+diff --git a/ps2xRuntime/include/ps2_options_menu.h b/ps2xRuntime/include/ps2_options_menu.h
+new file mode 100644
+index 0000000..49d8db4
+--- /dev/null
++++ b/ps2xRuntime/include/ps2_options_menu.h
+@@ -0,0 +1,31 @@
++#ifndef PS2_OPTIONS_MENU_H
++#define PS2_OPTIONS_MENU_H
++
++class PS2Runtime;
++
++// Host options menu (F2 or the gamepad's middle button), drawn over the game in the look of the PS2 system
++// configuration screen. Settings persist in ps2x_settings.ini next to the executable.
++namespace OptionsMenu
++{
++    // Before the runtime reads its PS2X_* variables: the settings that only apply at startup become environment
++    // defaults (a variable already set in the environment wins).
++    void loadSettingsIntoEnvironment();
++    // After the window exists: loads the font and applies the settings that work live.
++    void initialize();
++    // Once per host frame, before drawing: opens/closes the menu and handles its input.
++    void update(PS2Runtime &runtime);
++    // Once per host frame, last thing before EndDrawing.
++    void draw(PS2Runtime &runtime);
++
++    // Read from the game thread (pad) and the window thread.
++    bool blocksGameInput();
++    // True while the menu is open: the EE scheduler holds the game (and the IOP it drives) at the next vblank.
++    bool gamePaused();
++    bool keyboardMovesLeftStick();
++    bool upscaleEnabled();
++    float sharpnessStops();
++    // The debug panel (F1) polls this each frame: true once after the menu's setting for it changed.
++    bool takeDebugPanelRequest(bool &visible);
++}
++
++#endif
 diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
 index 06d1dc1..7c90c1a 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
@@ -3045,10 +3090,10 @@ index f7274a9..119cd94 100644
          std::atomic<uint32_t> next{0u};
 diff --git a/ps2xRuntime/include/runtime/gs/gs_gpu_backend.h b/ps2xRuntime/include/runtime/gs/gs_gpu_backend.h
 new file mode 100644
-index 0000000..62b2648
+index 0000000..542b78e
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/gs/gs_gpu_backend.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,45 @@
 +#pragma once
 +
 +#include "runtime/gs/gs_backend.h"
@@ -3066,6 +3111,8 @@ index 0000000..62b2648
 +// PS2X_GS_SSAA=<1|2|4|8|16> sets paraLLEl-GS super-sampling; from 4 on it also scans out at double resolution
 +// (1280x896 for a 640x448 game). True when that double-resolution scanout is on.
 +bool GSGpuBackendHighResolution();
++// Changes the super-sampling rate while the game runs (options menu); 4 and up scan out at double resolution.
++void GSGpuBackendSetSsaa(uint32_t rate);
 +
 +// Direct presentation (PS2X_GS_SHARE=0 turns it off): instead of reading the scanout back to the CPU each frame,
 +// Present copies it into an image that the window's OpenGL context imports (Vulkan external memory + semaphores,
@@ -3176,10 +3223,15 @@ index 0000000..57caad9
 +    }
 +}
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index 2ded06e..9f32df8 100644
+index 2ded06e..d89df00 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -4,12 +4,35 @@
+@@ -1,15 +1,40 @@
++#include "ps2_options_menu.h"
++#include <thread>
+ #include "runtime/ee_scheduler.h"
+ 
+ #include "ps2_log.h"
  #include "ps2_runtime_macros.h"
  
  #include <algorithm>
@@ -3215,7 +3267,7 @@ index 2ded06e..9f32df8 100644
  namespace
  {
      constexpr int KE_OK = 0;
-@@ -83,6 +106,17 @@ EeScheduler::~EeScheduler()
+@@ -83,6 +108,17 @@ EeScheduler::~EeScheduler()
      requestStop();
  }
  
@@ -3233,7 +3285,7 @@ index 2ded06e..9f32df8 100644
  void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
  {
      m_executorThread = std::this_thread::get_id();
-@@ -143,11 +177,11 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+@@ -143,11 +179,11 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
      // returned by ReferThreadStatus. SetupThread records that metadata.
      main.stack = 0u;
      main.gp = getRegU32(&mainContext, 28);
@@ -3248,7 +3300,7 @@ index 2ded06e..9f32df8 100644
      scheduleEvent(m_eeCycle + kVBlankPeriodCycles,
                    std::chrono::steady_clock::now() + kVBlankPeriod,
                    EeEvent{EeEventType::VBlankStart, 0, 0});
-@@ -161,6 +195,7 @@ void EeScheduler::run()
+@@ -161,6 +197,7 @@ void EeScheduler::run()
  
      while (!m_stopRequested.load(std::memory_order_acquire))
      {
@@ -3256,7 +3308,7 @@ index 2ded06e..9f32df8 100644
          processPendingEvents();
          if (m_stopRequested.load(std::memory_order_acquire))
          {
-@@ -261,8 +296,23 @@ void EeScheduler::run()
+@@ -261,8 +298,23 @@ void EeScheduler::run()
              continue;
          }
  
@@ -3281,7 +3333,7 @@ index 2ded06e..9f32df8 100644
              GuestInvocation invocation = std::move(m_pendingInvocations.front());
              m_pendingInvocations.pop_front();
              if (getRegU32(&invocation.context, 29) == 0u)
-@@ -298,12 +348,37 @@ void EeScheduler::run()
+@@ -298,12 +350,37 @@ void EeScheduler::run()
          {
              continue;
          }
@@ -3319,7 +3371,7 @@ index 2ded06e..9f32df8 100644
              m_guestExecuting.store(false, std::memory_order_release);
              m_insideInterrupt = false;
          }
-@@ -364,6 +439,18 @@ void EeScheduler::postEvent(EeEvent event)
+@@ -364,6 +441,18 @@ void EeScheduler::postEvent(EeEvent event)
  bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
  {
      advanceGuestCycles(cycles);
@@ -3338,7 +3390,7 @@ index 2ded06e..9f32df8 100644
      if (m_iopPendingEeCycles >= kIopBatchEeCycles)
      {
          flushIopCycles();
-@@ -372,12 +459,14 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+@@ -372,12 +461,14 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
      if (m_checkpointPending.load(std::memory_order_acquire) ||
          m_stopRequested.load(std::memory_order_acquire))
      {
@@ -3353,7 +3405,7 @@ index 2ded06e..9f32df8 100644
          m_checkpointPending.store(true, std::memory_order_release);
          return true;
      }
-@@ -392,6 +481,7 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+@@ -392,6 +483,7 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
      {
          m_rescheduleRequested = true;
          m_timeSliceExpired = true;
@@ -3361,7 +3413,7 @@ index 2ded06e..9f32df8 100644
          return true;
      }
  
-@@ -405,10 +495,30 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
+@@ -405,10 +497,30 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
      flushIopCycles();
  }
  
@@ -3392,7 +3444,7 @@ index 2ded06e..9f32df8 100644
      m_pendingEeTimerInterrupts |= m_runtime.memory().advanceEeTimers(elapsed);
      m_iopPendingEeCycles += elapsed;
      if (m_pendingEeTimerInterrupts != 0u)
-@@ -772,6 +882,12 @@ int EeScheduler::changePriority(int id, int priority, bool interruptSafe, int &o
+@@ -772,6 +884,12 @@ int EeScheduler::changePriority(int id, int priority, bool interruptSafe, int &o
  int EeScheduler::rotateReadyQueue(int priority, bool interruptSafe)
  {
      assertExecutor();
@@ -3405,7 +3457,7 @@ index 2ded06e..9f32df8 100644
      if (priority == 0)
      {
          const GuestThread *self = currentThread();
-@@ -1130,6 +1246,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+@@ -1130,6 +1248,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
  {
      assertExecutor();
      invocation.sequence = ++m_invocationSequence;
@@ -3413,7 +3465,7 @@ index 2ded06e..9f32df8 100644
      m_pendingInvocations.push_back(std::move(invocation));
      m_checkpointPending.store(true, std::memory_order_release);
  }
-@@ -1283,6 +1400,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1283,6 +1402,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
  void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
  {
      assertExecutor();
@@ -3421,7 +3473,7 @@ index 2ded06e..9f32df8 100644
      const uint32_t mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
      if (cause < 32u && (mask & (1u << cause)) == 0u)
      {
-@@ -1512,6 +1630,16 @@ EeKernelSnapshot EeScheduler::snapshot() const
+@@ -1512,6 +1632,16 @@ EeKernelSnapshot EeScheduler::snapshot() const
  
  void EeScheduler::publishSnapshot()
  {
@@ -3438,7 +3490,7 @@ index 2ded06e..9f32df8 100644
      EeKernelSnapshot next{};
      next.sequence = ++m_snapshotSequence;
      next.eeCycle = m_eeCycle;
-@@ -1774,6 +1902,67 @@ void EeScheduler::processPendingEvents()
+@@ -1774,6 +1904,67 @@ void EeScheduler::processPendingEvents()
      processDueDeadlines();
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
@@ -3506,7 +3558,7 @@ index 2ded06e..9f32df8 100644
      for (uint32_t timer = 0u; timer < 4u; ++timer)
      {
          if ((timerInterrupts & (1u << timer)) != 0u)
-@@ -1828,6 +2017,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1828,6 +2019,7 @@ void EeScheduler::processDueDeadlines()
  
              if (now < pacingDeadline)
              {
@@ -3514,7 +3566,18 @@ index 2ded06e..9f32df8 100644
                  m_eventCv.wait_until(lock, pacingDeadline, [this]()
                                       { return !m_events.empty() ||
                                                m_stopRequested.load(std::memory_order_acquire); });
-@@ -1895,6 +2085,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1875,6 +2067,10 @@ void EeScheduler::processDueDeadlines()
+         {
+             if (scheduled.event.type == EeEventType::VBlankStart)
+             {
++                // Host options menu open: hold the game (EE, and the IOP it drives) here. The window keeps showing
++                // the last frame; on resume this vblank is more than a period late and re-anchors to now below.
++                while (OptionsMenu::gamePaused() && !m_stopRequested.load(std::memory_order_acquire))
++                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                 // A vblank that fired more than a period late (the GS or EE fell behind real
+                 // time) is re-anchored to now. Chaining from the missed deadline would leave a
+                 // backlog of past deadlines that fire back-to-back once the load drops, running
+@@ -1895,6 +2091,7 @@ void EeScheduler::processDueDeadlines()
  
  void EeScheduler::processEvent(const EeEvent &event)
  {
@@ -4995,10 +5058,10 @@ index 9281d5f..e1dc0db 100644
          m_backend->WriteVram(psm, base, bw, x, y, value);
 diff --git a/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp
 new file mode 100644
-index 0000000..be4a028
+index 0000000..3a4f124
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp
-@@ -0,0 +1,848 @@
+@@ -0,0 +1,879 @@
 +#include "runtime/gs/gs_gpu_backend.h"
 +
 +#include <atomic>
@@ -5016,17 +5079,25 @@ index 0000000..be4a028
 +
 +namespace
 +{
++    uint32_t normalizeSsaa(long n)
++    {
++        for (uint32_t r : {16u, 8u, 4u, 2u})
++            if (n >= static_cast<long>(r))
++                return r;
++        return 1u;
++    }
++
++    // Current rate: PS2X_GS_SSAA at startup, then whatever the options menu sets (GSGpuBackendSetSsaa).
++    std::atomic<uint32_t> s_ssaa{0u};
 +    uint32_t ssaaSetting()
 +    {
-+        static const uint32_t rate = []()
++        uint32_t rate = s_ssaa.load(std::memory_order_relaxed);
++        if (rate == 0u)
 +        {
 +            const char *v = std::getenv("PS2X_GS_SSAA");
-+            const long n = (v && *v) ? std::strtol(v, nullptr, 10) : 1;
-+            for (uint32_t r : {16u, 8u, 4u, 2u})
-+                if (n >= static_cast<long>(r))
-+                    return r;
-+            return 1u;
-+        }();
++            rate = normalizeSsaa((v && *v) ? std::strtol(v, nullptr, 10) : 1);
++            s_ssaa.store(rate, std::memory_order_relaxed);
++        }
 +        return rate;
 +    }
 +}
@@ -5191,6 +5262,8 @@ index 0000000..be4a028
 +            m_device.init_frame_contexts(4);
 +            ParallelGS::GSOptions options = {};
 +            options.super_sampling = static_cast<ParallelGS::SuperSampling>(ssaaSetting());
++            // The options menu changes the rate while the game runs (~78 MB of VRAM for every sample count).
++            options.dynamic_super_sampling = true;
 +            // PS2X_GS_SSAA_TEXTURES=1: textures rendered by the game (render targets) keep their samples too.
 +            options.super_sampled_textures = std::getenv("PS2X_GS_SSAA_TEXTURES") != nullptr;
 +            if (!m_iface.init(&m_device, options))
@@ -5465,6 +5538,16 @@ index 0000000..be4a028
 +        }
 +
 +    public:
++        void setSuperSampling(uint32_t rate)
++        {
++            drainQueue();
++            std::lock_guard<std::mutex> lock(m_mutex);
++            m_iface.flush();
++            m_iface.set_super_sampling_rate(static_cast<ParallelGS::SuperSampling>(rate), true,
++                                            std::getenv("PS2X_GS_SSAA_TEXTURES") != nullptr);
++            std::fprintf(stderr, "[gs-gpu] SSAA x%u%s\n", rate, rate >= 4u ? ", double-resolution scanout" : "");
++        }
++
 +        // ---- Direct presentation (window thread only) ----
 +        bool enableSharing()
 +        {
@@ -5619,10 +5702,10 @@ index 0000000..be4a028
 +        void shareScanout(const Vulkan::Image &scanout, uint32_t width, uint32_t height)
 +        {
 +#if defined(_WIN32)
-+            // One image for the whole run, sized for the largest regular scanout: GL re-imports after a size change
-+            // failed with GL_OUT_OF_MEMORY on NVIDIA, so frames are copied into its top-left corner instead.
-+            const uint32_t scale = ssaaSetting() >= 4u ? 2u : 1u;
-+            const uint32_t capWidth = 640u * scale, capHeight = 512u * scale;
++            // One image for the whole run, sized for the largest regular scanout (double resolution, which the menu
++            // can switch to at any time): GL re-imports after a size change failed with GL_OUT_OF_MEMORY on NVIDIA,
++            // so frames are copied into its top-left corner instead.
++            const uint32_t capWidth = 1280u, capHeight = 1024u;
 +            if (width > capWidth || height > capHeight)
 +                return; // a transient odd scanout (seen for a frame or two at mode changes): keep the last image
 +            if (!m_shared)
@@ -5814,6 +5897,16 @@ index 0000000..be4a028
 +    return backend;
 +}
 +
++void GSGpuBackendSetSsaa(uint32_t rate)
++{
++    rate = normalizeSsaa(static_cast<long>(rate));
++    if (rate == ssaaSetting())
++        return;
++    s_ssaa.store(rate, std::memory_order_relaxed);
++    if (s_backend)
++        s_backend->setSuperSampling(rate);
++}
++
 +bool GSGpuShareInit()
 +{
 +    const char *setting = std::getenv("PS2X_GS_SHARE");
@@ -5842,6 +5935,7 @@ index 0000000..be4a028
 +    return nullptr;
 +}
 +
++void GSGpuBackendSetSsaa(uint32_t) {}
 +bool GSGpuShareInit() { return false; }
 +bool GSGpuShareTakeFrame(uint32_t &, uint32_t &, uint32_t &, uint32_t &, uint32_t &) { return false; }
 +void GSGpuShareReleaseAfterDraw() {}
@@ -6073,6 +6167,25 @@ index e6282b5..3c5066a 100644
  };
  
  // Counters of the active host audio ring for the perf log: callbacks that found it empty, and frames
+diff --git a/ps2xRuntime/src/lib/ps2_debug_panel.cpp b/ps2xRuntime/src/lib/ps2_debug_panel.cpp
+index c9aa2c6..308a435 100644
+--- a/ps2xRuntime/src/lib/ps2_debug_panel.cpp
++++ b/ps2xRuntime/src/lib/ps2_debug_panel.cpp
+@@ -1,4 +1,5 @@
+ #include "ps2_debug_panel.h"
++#include "ps2_options_menu.h"
+ #include "ps2_runtime.h"
+ #include "ps2_runtime_macros.h"
+ #include "ps2_log.h"
+@@ -2210,6 +2211,8 @@ void PS2DebugPanel::draw(PS2Runtime &runtime)
+     {
+         toggleVisible();
+     }
++    if (bool wanted; OptionsMenu::takeDebugPanelRequest(wanted))
++        setVisible(wanted);
+ 
+     if (!m_visible)
+     {
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
 index 113b1b2..c844cd9 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
@@ -6860,8 +6973,770 @@ index 95f0c19..e113d4e 100644
      size_t timerIndex = 0u;
      uint32_t timerOffset = 0u;
      if (decodeEeTimerRegister(address, timerIndex, timerOffset))
+diff --git a/ps2xRuntime/src/lib/ps2_options_menu.cpp b/ps2xRuntime/src/lib/ps2_options_menu.cpp
+new file mode 100644
+index 0000000..4a90850
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_options_menu.cpp
+@@ -0,0 +1,699 @@
++#include "ps2_options_menu.h"
++#include "ps2_runtime.h"
++#include "runtime/ee_scheduler.h"
++#include "raylib.h"
++#include "runtime/gs/gs_gpu_backend.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <map>
++#include <string>
++#include <vector>
++
++namespace OptionsMenu
++{
++    namespace
++    {
++        // ---- Settings ----
++        struct Settings
++        {
++            int ssaa = 4;           // PS2X_GS_SSAA (startup)
++            bool gpu = true;        // PS2X_GS=gpu (startup)
++            bool upscale = true;
++            int sharpness = 7;      // 0..8; RCAS stops = (8 - level) * 0.25
++            bool fullscreen = false;
++            int volume = 100;       // 0..100
++            bool keyboardStick = true;
++            bool showSpeed = false;
++            bool debugPanel = false;
++        };
++
++        Settings s_settings;
++        Settings s_startup; // values the running session started with (startup-only options)
++        std::atomic<bool> s_open{false};
++        std::atomic<int> s_inputHold{0}; // frames of blocked game input after closing (keys still held)
++        std::atomic<bool> s_keyboardStick{true};
++        std::atomic<int> s_debugRequest{-1};
++        bool s_muted = false;
++
++        std::string settingsPath()
++        {
++            return std::string(GetApplicationDirectory()) + "ps2x_settings.ini";
++        }
++
++        void save()
++        {
++            std::ofstream out(settingsPath(), std::ios::trunc);
++            if (!out)
++                return;
++            out << "# PS2Recomp host settings (options menu: F2)\n";
++            out << "resolution_ssaa=" << s_settings.ssaa << "\n";
++            out << "renderer_gpu=" << (s_settings.gpu ? 1 : 0) << "\n";
++            out << "upscale=" << (s_settings.upscale ? 1 : 0) << "\n";
++            out << "sharpness=" << s_settings.sharpness << "\n";
++            out << "fullscreen=" << (s_settings.fullscreen ? 1 : 0) << "\n";
++            out << "volume=" << s_settings.volume << "\n";
++            out << "keyboard_left_stick=" << (s_settings.keyboardStick ? 1 : 0) << "\n";
++            out << "show_speed=" << (s_settings.showSpeed ? 1 : 0) << "\n";
++            out << "debug_panel=" << (s_settings.debugPanel ? 1 : 0) << "\n";
++        }
++
++        void setEnvDefault(const char *name, const std::string &value)
++        {
++            if (std::getenv(name) != nullptr)
++                return;
++#if defined(_WIN32)
++            _putenv_s(name, value.c_str());
++#else
++            setenv(name, value.c_str(), 0);
++#endif
++        }
++
++        // ---- Look (after the PS2 system configuration screen: deep blue dark, glowing white selection) ----
++        Font s_font{};
++        bool s_fontLoaded = false;
++        float s_openAnim = 0.0f; // 0..1 fade
++        int s_selected = 0;
++        float s_time = 0.0f;
++        // Speed readout
++        uint64_t s_lastTick = 0;
++        double s_lastSpeedTime = 0.0;
++        float s_vps = 0.0f;
++
++        const Color kText = {222, 232, 255, 255};
++        const Color kTextDim = {122, 140, 178, 255};
++        const Color kAccent = {90, 150, 255, 255};
++        const Color kGlow = {70, 130, 255, 255};
++
++        Color withAlpha(Color c, float a)
++        {
++            c.a = static_cast<unsigned char>(std::clamp(a, 0.0f, 1.0f) * static_cast<float>(c.a));
++            return c;
++        }
++
++        Vector2 measure(const char *text, float size)
++        {
++            return MeasureTextEx(s_fontLoaded ? s_font : GetFontDefault(), text, size, size * 0.02f);
++        }
++
++        void text(const char *t, float x, float y, float size, Color c)
++        {
++            DrawTextEx(s_fontLoaded ? s_font : GetFontDefault(), t, Vector2{x, y}, size, size * 0.02f, c);
++        }
++
++        void glowText(const char *t, float x, float y, float size, Color c, float glow)
++        {
++            const float r = size * 0.06f;
++            for (int i = 0; i < 8; ++i)
++            {
++                const float ang = static_cast<float>(i) * 0.785398f;
++                text(t, x + std::cos(ang) * r, y + std::sin(ang) * r, size, withAlpha(kGlow, 0.18f * glow * c.a / 255.0f));
++            }
++            text(t, x, y, size, c);
++        }
++
++        // ---- Items ----
++        enum Item
++        {
++            kResolution,
++            kRenderer,
++            kUpscale,
++            kSharpness,
++            kFullscreen,
++            kVolume,
++            kKeyboard,
++            kShowSpeed,
++            kDebugPanel,
++            kBack,
++            kItemCount
++        };
++
++        const char *itemLabel(int item)
++        {
++            switch (item)
++            {
++            case kResolution: return "Resolução";
++            case kRenderer: return "Renderizador";
++            case kUpscale: return "Ampliação para a tela";
++            case kSharpness: return "Nitidez da ampliação";
++            case kFullscreen: return "Tela cheia";
++            case kVolume: return "Volume";
++            case kKeyboard: return "Setas e WASD controlam";
++            case kShowSpeed: return "Mostrar velocidade";
++            case kDebugPanel: return "Painel de depuração";
++            case kBack: return "Voltar ao jogo";
++            default: return "";
++            }
++        }
++
++        bool startupOnly(int item)
++        {
++            return item == kRenderer;
++        }
++
++        // Text value, or empty for bar-style values (drawn separately).
++        std::string itemValue(int item)
++        {
++            const Settings &st = s_settings;
++            switch (item)
++            {
++            case kResolution:
++                switch (st.ssaa)
++                {
++                case 1: return "Original (640×448)";
++                case 4: return "2× (1280×896)";
++                case 8: return "2× com suavização 8×";
++                default: return "2× com suavização 16×";
++                }
++            case kRenderer: return st.gpu ? "Placa de vídeo (Vulkan)" : "Processador";
++            case kUpscale: return st.upscale ? "Ligada (FSR 1)" : "Desligada";
++            case kFullscreen: return st.fullscreen ? "Ligada" : "Desligada";
++            case kKeyboard: return st.keyboardStick ? "Analógico (andar)" : "Direcional";
++            case kShowSpeed: return st.showSpeed ? "Ligado" : "Desligado";
++            case kDebugPanel: return st.debugPanel ? "Ligado" : "Desligado";
++            default: return "";
++            }
++        }
++
++        void applyLive(int item)
++        {
++            Settings &st = s_settings;
++            switch (item)
++            {
++            case kFullscreen:
++                if (st.fullscreen != IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))
++                    ToggleBorderlessWindowed();
++                break;
++            case kVolume:
++                if (!s_muted && !s_open.load())
++                    SetMasterVolume(static_cast<float>(st.volume) / 100.0f);
++                break;
++            case kKeyboard:
++                s_keyboardStick.store(st.keyboardStick, std::memory_order_relaxed);
++                break;
++            case kDebugPanel:
++                s_debugRequest.store(st.debugPanel ? 1 : 0, std::memory_order_relaxed);
++                break;
++            case kResolution:
++                if (s_startup.gpu)
++                    GSGpuBackendSetSsaa(static_cast<uint32_t>(st.ssaa));
++                break;
++            default:
++                break;
++            }
++        }
++
++        // dir: -1 left, +1 right, 0 confirm
++        void change(int item, int dir)
++        {
++            Settings &st = s_settings;
++            const int step = dir == 0 ? 1 : dir;
++            switch (item)
++            {
++            case kResolution:
++            {
++                static const int kRates[] = {1, 4, 8, 16};
++                int idx = 0;
++                for (int i = 0; i < 4; ++i)
++                    if (kRates[i] == st.ssaa)
++                        idx = i;
++                idx = dir == 0 ? (idx + 1) % 4 : std::clamp(idx + step, 0, 3);
++                st.ssaa = kRates[idx];
++                break;
++            }
++            case kRenderer: st.gpu = !st.gpu; break;
++            case kUpscale: st.upscale = !st.upscale; break;
++            case kSharpness: st.sharpness = dir == 0 ? (st.sharpness + 1) % 9 : std::clamp(st.sharpness + step, 0, 8); break;
++            case kFullscreen: st.fullscreen = !st.fullscreen; break;
++            case kVolume: st.volume = dir == 0 ? (st.volume >= 100 ? 0 : st.volume + 10) : std::clamp(st.volume + step * 10, 0, 100); break;
++            case kKeyboard: st.keyboardStick = !st.keyboardStick; break;
++            case kShowSpeed: st.showSpeed = !st.showSpeed; break;
++            case kDebugPanel: st.debugPanel = !st.debugPanel; break;
++            default: break;
++            }
++            applyLive(item);
++        }
++
++        bool pendingRestart()
++        {
++            return s_settings.gpu != s_startup.gpu;
++        }
++
++        void setOpen(bool open)
++        {
++            if (open == s_open.load())
++                return;
++            s_open.store(open);
++            // The game stops at its next vblank; mute meanwhile (the SPU2 stops producing, the host stream would
++            // otherwise click on the underrun).
++            if (!s_muted)
++                SetMasterVolume(open ? 0.0f : static_cast<float>(s_settings.volume) / 100.0f);
++            if (!open)
++            {
++                save();
++                s_inputHold.store(20); // the closing key/button is still down for a few frames
++            }
++        }
++
++        // ---- Input helpers ----
++        constexpr int kPad = 0;
++        bool padPressed(int button)
++        {
++            return IsGamepadAvailable(kPad) && IsGamepadButtonPressed(kPad, button);
++        }
++
++        int stickRepeat(int axis)
++        {
++            // Left stick as a d-pad with key-like repeat.
++            static float held[2] = {0.0f, 0.0f};
++            static float next[2] = {0.0f, 0.0f};
++            if (!IsGamepadAvailable(kPad))
++                return 0;
++            const int idx = axis == GAMEPAD_AXIS_LEFT_X ? 0 : 1;
++            const float v = GetGamepadAxisMovement(kPad, axis);
++            const int dir = v > 0.6f ? 1 : (v < -0.6f ? -1 : 0);
++            if (dir == 0)
++            {
++                held[idx] = 0.0f;
++                return 0;
++            }
++            const float dt = GetFrameTime();
++            held[idx] += dt;
++            if (held[idx] == dt)
++            {
++                next[idx] = 0.35f;
++                return dir;
++            }
++            if (held[idx] >= next[idx])
++            {
++                next[idx] += 0.09f;
++                return dir;
++            }
++            return 0;
++        }
++
++        bool keyRepeat(int key)
++        {
++            return IsKeyPressed(key) || IsKeyPressedRepeat(key);
++        }
++    }
++
++    void loadSettingsIntoEnvironment()
++    {
++        Settings st;
++        std::ifstream in(settingsPath());
++        std::string line;
++        while (std::getline(in, line))
++        {
++            if (line.empty() || line[0] == '#')
++                continue;
++            const auto eq = line.find('=');
++            if (eq == std::string::npos)
++                continue;
++            const std::string key = line.substr(0, eq);
++            const int value = std::atoi(line.c_str() + eq + 1);
++            if (key == "resolution_ssaa") st.ssaa = (value >= 16) ? 16 : (value >= 8) ? 8 : (value >= 4) ? 4 : 1;
++            else if (key == "renderer_gpu") st.gpu = value != 0;
++            else if (key == "upscale") st.upscale = value != 0;
++            else if (key == "sharpness") st.sharpness = std::clamp(value, 0, 8);
++            else if (key == "fullscreen") st.fullscreen = value != 0;
++            else if (key == "volume") st.volume = std::clamp(value, 0, 100);
++            else if (key == "keyboard_left_stick") st.keyboardStick = value != 0;
++            else if (key == "show_speed") st.showSpeed = value != 0;
++            else if (key == "debug_panel") st.debugPanel = value != 0;
++        }
++        // Startup-only settings become environment defaults; what the environment already says wins (and is what
++        // the menu shows, since that is what runs).
++        setEnvDefault("PS2X_GS", st.gpu ? "gpu" : "cpu");
++        setEnvDefault("PS2X_GS_SSAA", std::to_string(st.ssaa));
++        setEnvDefault("PS2X_VU1_THREAD", "1"); // the tested and fastest mode; PS2X_VU1_THREAD=0 for experiments
++        if (const char *gs = std::getenv("PS2X_GS"))
++            st.gpu = std::string(gs) == "gpu";
++        if (const char *ssaa = std::getenv("PS2X_GS_SSAA"))
++        {
++            const int v = std::atoi(ssaa);
++            st.ssaa = (v >= 16) ? 16 : (v >= 8) ? 8 : (v >= 4) ? 4 : 1;
++        }
++        if (const char *up = std::getenv("PS2X_UPSCALE"))
++            st.upscale = up[0] != '0';
++        if (const char *sharp = std::getenv("PS2X_SHARPNESS"); sharp && *sharp)
++            st.sharpness = std::clamp(8 - static_cast<int>(std::lround(std::atof(sharp) / 0.25)), 0, 8);
++        s_settings = st;
++        s_startup = st;
++        s_keyboardStick.store(st.keyboardStick);
++        s_debugRequest.store(st.debugPanel ? 1 : 0);
++    }
++
++    void initialize()
++    {
++        // Latin-1 so the Portuguese labels render (ç, ã, é, ...); the multiplication sign is U+00D7.
++        std::vector<int> codepoints;
++        for (int c = 32; c < 256; ++c)
++            codepoints.push_back(c);
++        const char *candidates[] = {"C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"};
++        for (const char *path : candidates)
++        {
++            if (!FileExists(path))
++                continue;
++            s_font = LoadFontEx(path, 72, codepoints.data(), static_cast<int>(codepoints.size()));
++            if (s_font.texture.id != 0)
++            {
++                SetTextureFilter(s_font.texture, TEXTURE_FILTER_BILINEAR);
++                s_fontLoaded = true;
++                break;
++            }
++        }
++        const char *mute = std::getenv("PS2X_MUTE");
++        s_muted = mute && mute[0] == '1';
++        applyLive(kVolume);
++        applyLive(kFullscreen);
++        applyLive(kKeyboard);
++        applyLive(kDebugPanel);
++    }
++
++    void update(PS2Runtime &runtime)
++    {
++        s_time += GetFrameTime();
++        if (s_inputHold.load() > 0)
++            s_inputHold.fetch_sub(1);
++
++        // Speed readout, once a second.
++        const double now = GetTime();
++        const uint64_t tick = runtime.eeScheduler().currentVSyncTick();
++        if (now - s_lastSpeedTime >= 1.0)
++        {
++            if (s_lastSpeedTime > 0.0)
++                s_vps = static_cast<float>(static_cast<double>(tick - s_lastTick) / (now - s_lastSpeedTime));
++            s_lastTick = tick;
++            s_lastSpeedTime = now;
++        }
++
++        if (IsKeyPressed(KEY_F11))
++        {
++            s_settings.fullscreen = !s_settings.fullscreen;
++            applyLive(kFullscreen);
++            save();
++        }
++
++        // PS2X_SSAA_SWITCH_AT=<s>:<rate>[,<s>:<rate>...]: changes the resolution setting at those times, as the
++        // menu would (unattended test runs).
++        {
++            static std::vector<std::pair<double, int>> switches = []()
++            {
++                std::vector<std::pair<double, int>> out;
++                if (const char *v = std::getenv("PS2X_SSAA_SWITCH_AT"))
++                    for (const char *p = v; p && *p;)
++                    {
++                        double t = std::atof(p);
++                        const char *colon = std::strchr(p, ':');
++                        if (!colon)
++                            break;
++                        out.emplace_back(t, std::atoi(colon + 1));
++                        p = std::strchr(colon, ',');
++                        if (p)
++                            ++p;
++                    }
++                return out;
++            }();
++            if (!switches.empty() && now >= switches.front().first)
++            {
++                s_settings.ssaa = switches.front().second;
++                switches.erase(switches.begin());
++                applyLive(kResolution);
++            }
++        }
++
++        bool toggle = IsKeyPressed(KEY_F2) || padPressed(GAMEPAD_BUTTON_MIDDLE);
++        // PS2X_MENU_OPEN_AT=<seconds>[,<item>[,<open seconds>]]: opens the menu once at that time with an item
++        // selected, and closes it after <open seconds> if given (unattended test runs).
++        static double closeAt = -1.0;
++        if (closeAt >= 0.0 && now >= closeAt && s_open.load())
++        {
++            closeAt = -1.0;
++            setOpen(false);
++            return;
++        }
++        static double openAt = []()
++        {
++            const char *v = std::getenv("PS2X_MENU_OPEN_AT");
++            return (v && *v) ? std::atof(v) : -1.0;
++        }();
++        if (openAt >= 0.0 && now >= openAt && !s_open.load())
++        {
++            openAt = -1.0;
++            if (const char *comma = std::strchr(std::getenv("PS2X_MENU_OPEN_AT"), ','))
++            {
++                s_selected = std::clamp(std::atoi(comma + 1), 0, static_cast<int>(kItemCount) - 1);
++                if (const char *second = std::strchr(comma + 1, ','))
++                    closeAt = now + std::atof(second + 1);
++            }
++            toggle = true;
++        }
++        if (!s_open.load())
++        {
++            if (toggle)
++                setOpen(true);
++            s_openAnim = std::max(0.0f, s_openAnim - GetFrameTime() * 6.0f);
++            return;
++        }
++        s_openAnim = std::min(1.0f, s_openAnim + GetFrameTime() * 5.0f);
++
++        if (toggle || IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE) || padPressed(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))
++        {
++            setOpen(false);
++            return;
++        }
++        int vertical = 0, horizontal = 0;
++        if (keyRepeat(KEY_UP) || keyRepeat(KEY_W) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_UP))
++            vertical = -1;
++        if (keyRepeat(KEY_DOWN) || keyRepeat(KEY_S) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_DOWN))
++            vertical = 1;
++        if (keyRepeat(KEY_LEFT) || keyRepeat(KEY_A) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_LEFT))
++            horizontal = -1;
++        if (keyRepeat(KEY_RIGHT) || keyRepeat(KEY_D) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_RIGHT))
++            horizontal = 1;
++        if (vertical == 0)
++            vertical = stickRepeat(GAMEPAD_AXIS_LEFT_Y);
++        if (horizontal == 0)
++            horizontal = stickRepeat(GAMEPAD_AXIS_LEFT_X);
++        if (vertical != 0)
++            s_selected = (s_selected + vertical + kItemCount) % kItemCount;
++        const bool confirm = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_X) ||
++                             padPressed(GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
++        if (s_selected == kBack)
++        {
++            if (confirm)
++                setOpen(false);
++            return;
++        }
++        if (horizontal != 0)
++            change(s_selected, horizontal);
++        else if (confirm)
++            change(s_selected, 0);
++    }
++
++    void draw(PS2Runtime &)
++    {
++        const float W = static_cast<float>(GetScreenWidth());
++        const float H = static_cast<float>(GetScreenHeight());
++        const float u = std::max(0.5f, H / 1080.0f);
++
++        if (s_settings.showSpeed)
++        {
++            char buf[32];
++            std::snprintf(buf, sizeof(buf), "%.0f vps", static_cast<double>(s_vps));
++            const float size = 26.0f * u;
++            const Vector2 m = measure(buf, size);
++            const float x = W - m.x - 22.0f * u, y = 14.0f * u;
++            DrawRectangleRounded(Rectangle{x - 10.0f * u, y - 4.0f * u, m.x + 20.0f * u, m.y + 8.0f * u}, 0.4f, 6, Color{0, 0, 0, 140});
++            text(buf, x, y, size, s_vps >= 58.0f ? Color{150, 235, 160, 255} : Color{255, 214, 120, 255});
++        }
++
++        if (s_openAnim <= 0.0f)
++            return;
++        const float a = s_openAnim;
++
++        // Backdrop: the game dims into a deep blue night.
++        DrawRectangleGradientV(0, 0, static_cast<int>(W), static_cast<int>(H), withAlpha(Color{8, 14, 40, 255}, 0.93f * a),
++                               withAlpha(Color{0, 0, 8, 255}, 0.97f * a));
++        // Ambient: slow translucent light columns and drifting squares.
++        for (int i = 0; i < 9; ++i)
++        {
++            const float fi = static_cast<float>(i);
++            const float x = W * (0.08f + 0.11f * fi) + std::sin(s_time * 0.15f + fi * 1.7f) * 40.0f * u;
++            const float w = (18.0f + 10.0f * std::sin(fi * 2.3f)) * u;
++            const float pulse = 0.5f + 0.5f * std::sin(s_time * 0.4f + fi);
++            DrawRectangleGradientV(static_cast<int>(x), 0, static_cast<int>(w), static_cast<int>(H),
++                                   withAlpha(Color{40, 80, 200, 255}, (0.02f + 0.05f * pulse) * a),
++                                   withAlpha(Color{40, 80, 200, 255}, 0.0f));
++        }
++        for (int i = 0; i < 26; ++i)
++        {
++            const float fi = static_cast<float>(i);
++            const float speed = 12.0f + std::fmod(fi * 7.3f, 18.0f);
++            const float y = H - std::fmod(s_time * speed * u + fi * 97.0f * u, H + 60.0f * u);
++            const float x = W * std::fmod(fi * 0.137f + 0.05f, 1.0f) + std::sin(s_time * 0.3f + fi) * 20.0f * u;
++            const float sz = (4.0f + std::fmod(fi * 3.1f, 9.0f)) * u;
++            DrawRectanglePro(Rectangle{x, y, sz, sz}, Vector2{sz * 0.5f, sz * 0.5f}, s_time * 20.0f + fi * 40.0f,
++                             withAlpha(Color{120, 170, 255, 255}, 0.10f * a));
++        }
++
++        // Title
++        const float left = W * 0.10f;
++        const float titleSize = 46.0f * u;
++        glowText("Configuração do Sistema", left, H * 0.08f, titleSize, withAlpha(kText, a), a);
++        text("Bully  ·  PS2Recomp", left + 2.0f * u, H * 0.08f + titleSize * 1.12f, 22.0f * u, withAlpha(kTextDim, a));
++        DrawRectangleGradientH(static_cast<int>(left), static_cast<int>(H * 0.08f + titleSize * 1.12f + 34.0f * u),
++                               static_cast<int>(W * 0.78f), static_cast<int>(2.0f * u), withAlpha(kAccent, 0.85f * a),
++                               withAlpha(kAccent, 0.0f));
++
++        // Items
++        const float rowH = std::min(60.0f * u, H * 0.6f / static_cast<float>(kItemCount));
++        const float top = H * 0.25f;
++        const float itemSize = rowH * 0.48f;
++        const float valueX = W * 0.52f;
++        for (int i = 0; i < kItemCount; ++i)
++        {
++            const float y = top + rowH * static_cast<float>(i);
++            const bool sel = i == s_selected;
++            const float ty = y + (rowH - itemSize) * 0.5f;
++            if (sel)
++            {
++                const float breathe = 0.75f + 0.25f * std::sin(s_time * 3.0f);
++                DrawRectangleGradientH(static_cast<int>(left - 24.0f * u), static_cast<int>(y + rowH * 0.08f),
++                                       static_cast<int>(W * 0.80f), static_cast<int>(rowH * 0.84f),
++                                       withAlpha(Color{60, 110, 230, 255}, 0.38f * breathe * a), withAlpha(Color{60, 110, 230, 255}, 0.0f));
++                DrawRectangle(static_cast<int>(left - 24.0f * u), static_cast<int>(y + rowH * 0.08f), static_cast<int>(4.0f * u),
++                              static_cast<int>(rowH * 0.84f), withAlpha(kAccent, a));
++            }
++            const Color labelColor = withAlpha(sel ? kText : kTextDim, a);
++            if (sel)
++                glowText(itemLabel(i), left, ty, itemSize, labelColor, a);
++            else
++                text(itemLabel(i), left, ty, itemSize, labelColor);
++            if (i == kBack)
++                continue;
++            if (startupOnly(i))
++                text("*", left + measure(itemLabel(i), itemSize).x + 6.0f * u, ty, itemSize * 0.8f, withAlpha(kAccent, a));
++
++            float vx = valueX;
++            if (sel)
++            {
++                // ◀ value ▶ arrows (drawn: the font has no arrow glyphs)
++                const float cy = ty + itemSize * 0.55f, s = itemSize * 0.22f;
++                DrawTriangle(Vector2{vx - 26.0f * u, cy}, Vector2{vx - 26.0f * u + s * 1.4f, cy + s}, Vector2{vx - 26.0f * u + s * 1.4f, cy - s}, withAlpha(kAccent, a));
++            }
++            float valueEnd = vx;
++            if (i == kSharpness || i == kVolume)
++            {
++                const int level = i == kSharpness ? s_settings.sharpness : s_settings.volume / 10;
++                const int levels = i == kSharpness ? 8 : 10;
++                const float bw = 18.0f * u, gap = 5.0f * u, bh = itemSize * 0.62f;
++                for (int b = 0; b < levels; ++b)
++                {
++                    const Rectangle r{vx + b * (bw + gap), ty + (itemSize - bh) * 0.55f, bw, bh};
++                    if (b < level)
++                        DrawRectangleRec(r, withAlpha(sel ? kText : kTextDim, a));
++                    else
++                        DrawRectangleLinesEx(r, 1.5f * u, withAlpha(kTextDim, 0.6f * a));
++                }
++                valueEnd = vx + levels * (bw + gap);
++                char buf[16];
++                if (i == kVolume)
++                    std::snprintf(buf, sizeof(buf), "%d%%", s_settings.volume);
++                else
++                    std::snprintf(buf, sizeof(buf), "%d", s_settings.sharpness);
++                text(buf, valueEnd + 10.0f * u, ty, itemSize, labelColor);
++                valueEnd += 10.0f * u + measure(buf, itemSize).x;
++            }
++            else
++            {
++                const std::string v = itemValue(i);
++                text(v.c_str(), vx, ty, itemSize, labelColor);
++                valueEnd = vx + measure(v.c_str(), itemSize).x;
++            }
++            if (sel)
++            {
++                const float cx = valueEnd + 14.0f * u, cy = ty + itemSize * 0.55f, s = itemSize * 0.22f;
++                DrawTriangle(Vector2{cx + s * 1.4f, cy}, Vector2{cx, cy - s}, Vector2{cx, cy + s}, withAlpha(kAccent, a));
++            }
++        }
++
++        // Notes
++        const float noteY = top + rowH * static_cast<float>(kItemCount) + 18.0f * u;
++        const float noteSize = 21.0f * u;
++        text("* vale na próxima vez que o jogo abrir", left, noteY, noteSize, withAlpha(kTextDim, a));
++        if (pendingRestart())
++            text("Reinicie o jogo para trocar o renderizador.", left, noteY + noteSize * 1.4f, noteSize,
++                 withAlpha(Color{255, 214, 120, 255}, a));
++        else if (s_selected == kResolution && !s_startup.gpu)
++            text("A resolução só muda com o renderizador da placa de vídeo.", left, noteY + noteSize * 1.4f, noteSize,
++                 withAlpha(Color{255, 214, 120, 255}, a));
++
++        // Button guide (PS2 style: cross confirms, circle goes back)
++        const float gy = H - 70.0f * u;
++        const float gs = 22.0f * u;
++        float gx = left;
++        const auto cross = [&](float x, float y)
++        {
++            const float r = gs * 0.55f;
++            DrawCircleLinesV(Vector2{x + r, y + gs * 0.55f}, r, withAlpha(kText, a));
++            DrawLineEx(Vector2{x + r * 0.45f, y + gs * 0.55f - r * 0.55f}, Vector2{x + r * 1.55f, y + gs * 0.55f + r * 0.55f}, 2.0f * u, withAlpha(Color{130, 170, 255, 255}, a));
++            DrawLineEx(Vector2{x + r * 1.55f, y + gs * 0.55f - r * 0.55f}, Vector2{x + r * 0.45f, y + gs * 0.55f + r * 0.55f}, 2.0f * u, withAlpha(Color{130, 170, 255, 255}, a));
++            return r * 2.0f;
++        };
++        const auto circle = [&](float x, float y)
++        {
++            const float r = gs * 0.55f;
++            DrawCircleLinesV(Vector2{x + r, y + gs * 0.55f}, r, withAlpha(kText, a));
++            DrawCircleLinesV(Vector2{x + r, y + gs * 0.55f}, r * 0.5f, withAlpha(Color{255, 120, 130, 255}, a));
++            return r * 2.0f;
++        };
++        gx += cross(gx, gy) + 10.0f * u;
++        text("Alterar  (Enter)", gx, gy, gs, withAlpha(kTextDim, a));
++        gx += measure("Alterar  (Enter)", gs).x + 40.0f * u;
++        gx += circle(gx, gy) + 10.0f * u;
++        text("Voltar  (Esc)", gx, gy, gs, withAlpha(kTextDim, a));
++        gx += measure("Voltar  (Esc)", gs).x + 40.0f * u;
++        text("Setas: escolher e mudar     F2: abrir/fechar     F11: tela cheia", gx, gy, gs, withAlpha(kTextDim, a));
++    }
++
++    bool blocksGameInput()
++    {
++        return s_open.load(std::memory_order_relaxed) || s_inputHold.load(std::memory_order_relaxed) > 0;
++    }
++
++    bool gamePaused()
++    {
++        return s_open.load(std::memory_order_relaxed);
++    }
++
++    bool keyboardMovesLeftStick()
++    {
++        return s_keyboardStick.load(std::memory_order_relaxed);
++    }
++
++    bool upscaleEnabled()
++    {
++        return s_settings.upscale;
++    }
++
++    float sharpnessStops()
++    {
++        return static_cast<float>(8 - s_settings.sharpness) * 0.25f;
++    }
++
++    bool takeDebugPanelRequest(bool &visible)
++    {
++        const int request = s_debugRequest.exchange(-1, std::memory_order_relaxed);
++        if (request < 0)
++            return false;
++        visible = request != 0;
++        return true;
++    }
++}
+diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
+index 8590f14..f7c9311 100644
+--- a/ps2xRuntime/src/lib/ps2_pad.cpp
++++ b/ps2xRuntime/src/lib/ps2_pad.cpp
+@@ -1,5 +1,6 @@
+ #include "runtime/ps2_pad.h"
+ #include "ps2_host_backend.h"
++#include "ps2_options_menu.h"
+ #include <cstring>
+ 
+ namespace
+@@ -38,6 +39,9 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+     data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
+ 
+     uint16_t btns = 0xFFFFu;
++    // The options menu owns the input while open (and for a few frames after, while its keys are released).
++    if (OptionsMenu::blocksGameInput())
++        return true;
+     constexpr int kGamepad = 0;
+     const bool useGamepad = IsGamepadAvailable(kGamepad);
+     auto clearBit = [&btns](uint16_t mask)
+@@ -89,14 +93,27 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+     }
+     else
+     {
+-        if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
+-            clearBit(PAD_UP);
+-        if (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S))
+-            clearBit(PAD_DOWN);
+-        if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A))
+-            clearBit(PAD_LEFT);
+-        if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D))
+-            clearBit(PAD_RIGHT);
++        const bool up = IsKeyDown(KEY_UP) || IsKeyDown(KEY_W);
++        const bool down = IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S);
++        const bool left = IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A);
++        const bool right = IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D);
++        if (OptionsMenu::keyboardMovesLeftStick())
++        {
++            // Walking in 3D games is on the left stick; the d-pad alone does not move the character.
++            data[6] = left ? 0x00 : (right ? 0xFF : kPadStickCenter);
++            data[7] = up ? 0x00 : (down ? 0xFF : kPadStickCenter);
++        }
++        else
++        {
++            if (up)
++                clearBit(PAD_UP);
++            if (down)
++                clearBit(PAD_DOWN);
++            if (left)
++                clearBit(PAD_LEFT);
++            if (right)
++                clearBit(PAD_RIGHT);
++        }
+         if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
+             clearBit(PAD_CROSS);
+         if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..30b93d0 100644
+index e60e0ba..4d33661 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,4 @@
@@ -6869,7 +7744,7 @@ index e60e0ba..30b93d0 100644
  #include "ps2_runtime.h"
  #include "ps2_log.h"
  #include "ps2_stubs.h"
-@@ -6,6 +7,11 @@
+@@ -6,8 +7,14 @@
  #include "ps2_runtime_macros.h"
  #include "runtime/gs/gs_frontend.h"
  #include "runtime/gs/gs_cpu_backend.h"
@@ -6880,8 +7755,11 @@ index e60e0ba..30b93d0 100644
 +#include "runtime/gs/ps2_gs_psmt4.h"
  #include "runtime/ee_scheduler.h"
  #include "ThreadNaming.h"
++#include "ps2_options_menu.h"
  #include "Kernel/Stubs/Audio.h"
-@@ -23,13 +29,19 @@
+ #include "Kernel/Stubs/GS.h"
+ #include "Kernel/Stubs/MPEG.h"
+@@ -23,13 +30,19 @@
  #include <array>
  #include <cstring>
  #include <limits>
@@ -6901,7 +7779,7 @@ index e60e0ba..30b93d0 100644
  
  namespace ps2_stubs
  {
-@@ -41,6 +53,14 @@ namespace ps2_stubs
+@@ -41,6 +54,15 @@ namespace ps2_stubs
  #define EM_MIPS 8            // MIPS architecture
  #define PT_LOAD 1            // Loadable segment
  
@@ -6909,6 +7787,7 @@ index e60e0ba..30b93d0 100644
 +static bool s_gpuGsActive = false;
 +// 2 when paraLLEl-GS scans out at double resolution (PS2X_GS_SSAA >= 4): the frame texture and window grow with it.
 +static uint32_t s_fbScale = 1u;
++static uint32_t s_windowScale = 1u;
 +// Direct presentation (GSGpuShareInit): the frame is a GL texture owned by the GPU backend, not frameTex.
 +static bool s_gpuShare = false;
 +static bool s_drawShared = false;
@@ -6916,7 +7795,7 @@ index e60e0ba..30b93d0 100644
  static constexpr int FB_WIDTH = 640;
  static constexpr int FB_HEIGHT = 512;
  static constexpr int DEFAULT_DISPLAY_HEIGHT = 448;
-@@ -94,7 +114,16 @@ namespace
+@@ -94,7 +116,16 @@ namespace
      constexpr uint32_t kGuestHeapDefaultBase = 0x00100000u;
      constexpr uint32_t kGuestHeapDefaultAlignment = 16u;
      constexpr uint32_t kGuestHeapSafetyPad = 0x1000u;
@@ -6934,7 +7813,7 @@ index e60e0ba..30b93d0 100644
  
      constexpr uint32_t COP0_CAUSE_EXCCODE_MASK = 0x0000007Cu;
      constexpr uint32_t COP0_CAUSE_BD = 0x80000000u;
-@@ -377,6 +406,158 @@ namespace
+@@ -377,6 +408,153 @@ namespace
      }
  }
  
@@ -7029,9 +7908,6 @@ index e60e0ba..30b93d0 100644
 +        if (st.tried)
 +            return st.enabled;
 +        st.tried = true;
-+        const char *setting = std::getenv("PS2X_UPSCALE");
-+        if (setting && setting[0] == '0')
-+            return false;
 +        st.catmullRom = LoadShaderFromMemory(nullptr, kCatmullRomFs);
 +        st.rcas = LoadShaderFromMemory(nullptr, kRcasFs);
 +        if (!IsShaderValid(st.catmullRom) || !IsShaderValid(st.rcas))
@@ -7042,11 +7918,8 @@ index e60e0ba..30b93d0 100644
 +        st.crTexSize = GetShaderLocation(st.catmullRom, "texSize");
 +        st.rcasTexSize = GetShaderLocation(st.rcas, "texSize");
 +        st.rcasSharpness = GetShaderLocation(st.rcas, "sharpness");
-+        const char *stopsSetting = std::getenv("PS2X_SHARPNESS");
-+        const float stops = (stopsSetting && *stopsSetting) ? static_cast<float>(std::atof(stopsSetting)) : 0.25f;
-+        st.sharpness = std::exp2(-std::max(0.0f, stops));
 +        st.enabled = true;
-+        std::fprintf(stderr, "[upscale] Catmull-Rom + FSR1 RCAS (sharpness %.2f stops)\n", static_cast<double>(stops));
++        std::fprintf(stderr, "[upscale] Catmull-Rom + FSR1 RCAS\n");
 +        return true;
 +    }
 +
@@ -7056,12 +7929,13 @@ index e60e0ba..30b93d0 100644
 +        const int w = static_cast<int>(dstRect.width + 0.5f);
 +        const int h = static_cast<int>(dstRect.height + 0.5f);
 +        const bool larger = w > static_cast<int>(srcRect.width * 1.05f) || h > static_cast<int>(srcRect.height * 1.05f);
-+        if (!larger || w <= 0 || h <= 0 || !ready())
++        if (!larger || w <= 0 || h <= 0 || !OptionsMenu::upscaleEnabled() || !ready())
 +        {
 +            DrawTexturePro(tex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
 +            return;
 +        }
 +        State &st = state();
++        st.sharpness = std::exp2(-std::max(0.0f, OptionsMenu::sharpnessStops()));
 +        if (st.target.id == 0u || st.target.texture.width != w || st.target.texture.height != h)
 +        {
 +            if (st.target.id != 0u)
@@ -7093,7 +7967,7 @@ index e60e0ba..30b93d0 100644
  static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
  {
      static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
-@@ -388,7 +569,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -388,7 +566,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      static uint32_t s_lastHeight = 0u;
      static bool s_hasUploadedFrame = false;
      static std::vector<uint8_t> s_scratch;
@@ -7105,13 +7979,15 @@ index e60e0ba..30b93d0 100644
  
      const uint64_t currentTick = rt->eeScheduler().currentVSyncTick();
      // PS2X_PERF_LOG=1 prints guest vblanks/s against host frames/s every 5 s, so a
-@@ -446,10 +630,34 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -446,10 +627,34 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          s_lastPresentationTick = currentTick;
          s_hasLatchedInitialFrame = true;
      }
 -    else if (s_hasUploadedFrame)
 +    if (s_gpuShare)
-+    {
+     {
+-        outWidth = (s_lastWidth != 0u) ? s_lastWidth : FB_WIDTH;
+-        outHeight = (s_lastHeight != 0u) ? s_lastHeight : DEFAULT_DISPLAY_HEIGHT;
 +        static uint32_t s_sharedWidth = 0u, s_sharedHeight = 0u;
 +        uint32_t texId = 0u, texWidth = 0u, texHeight = 0u, sharedWidth = 0u, sharedHeight = 0u;
 +        if (needsLatch && GSGpuShareTakeFrame(texId, texWidth, texHeight, sharedWidth, sharedHeight))
@@ -7135,15 +8011,13 @@ index e60e0ba..30b93d0 100644
 +    }
 +    s_drawShared = false;
 +    if (!needsLatch && s_hasUploadedFrame)
-     {
--        outWidth = (s_lastWidth != 0u) ? s_lastWidth : FB_WIDTH;
--        outHeight = (s_lastHeight != 0u) ? s_lastHeight : DEFAULT_DISPLAY_HEIGHT;
++    {
 +        outWidth = (s_lastWidth != 0u) ? s_lastWidth : fbWidth;
 +        outHeight = (s_lastHeight != 0u) ? s_lastHeight : DEFAULT_DISPLAY_HEIGHT * s_fbScale;
          return;
      }
  
-@@ -466,11 +674,11 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -466,11 +671,11 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                                                     &sourceFbp,
                                                     &usedPreferredDisplaySource))
      {
@@ -7158,7 +8032,7 @@ index e60e0ba..30b93d0 100644
          s_lastWidth = outWidth;
          s_lastHeight = outHeight;
          s_hasUploadedFrame = true;
-@@ -532,10 +740,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -532,10 +737,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      std::fill(s_uploadBuffer.begin(), s_uploadBuffer.end(), 0u);
      if (!s_scratch.empty() && width != 0u && height != 0u)
      {
@@ -7172,7 +8046,7 @@ index e60e0ba..30b93d0 100644
          const size_t copyRowBytes = static_cast<size_t>(copyWidth) * 4u;
          for (uint32_t y = 0; y < copyHeight; ++y)
          {
-@@ -550,6 +758,32 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -550,6 +755,32 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          }
      }
  
@@ -7205,7 +8079,7 @@ index e60e0ba..30b93d0 100644
      UpdateTexture(tex, s_uploadBuffer.data());
      outWidth = width;
      outHeight = height;
-@@ -582,8 +816,8 @@ PS2Runtime::PS2Runtime()
+@@ -582,8 +813,8 @@ PS2Runtime::PS2Runtime()
      m_guestHeapLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
      m_guestHeapSuggestedBase = kGuestHeapDefaultBase;
      m_guestHeapConfigured = false;
@@ -7216,7 +8090,7 @@ index e60e0ba..30b93d0 100644
  }
  
  void PS2Runtime::setDebugUiCallbacks(DebugUiCallback initCallback,
-@@ -749,10 +983,153 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -749,10 +980,153 @@ bool PS2Runtime::syncCoreSubsystems()
      }
  
      m_gs.init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
@@ -7373,7 +8247,7 @@ index e60e0ba..30b93d0 100644
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -763,14 +1140,19 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -763,14 +1137,19 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -7398,7 +8272,7 @@ index e60e0ba..30b93d0 100644
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -781,13 +1163,18 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -781,13 +1160,18 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -7421,7 +8295,15 @@ index e60e0ba..30b93d0 100644
      resetIop();
      m_vu0.reset();
      m_vu1.reset();
-@@ -806,18 +1193,45 @@ bool PS2Runtime::initialize(const char *title)
+@@ -799,6 +1183,7 @@ bool PS2Runtime::syncCoreSubsystems()
+ 
+ bool PS2Runtime::initialize(const char *title)
+ {
++    OptionsMenu::loadSettingsIntoEnvironment(); // before any PS2X_* variable is read
+     try
+     {
+         if (!m_memory.initialize())
+@@ -806,18 +1191,49 @@ bool PS2Runtime::initialize(const char *title)
              std::cerr << "Failed to initialize PS2 memory" << std::endl;
              return false;
          }
@@ -7441,8 +8323,10 @@ index e60e0ba..30b93d0 100644
 +            {
 +                m_gs.setRasterBackend(std::move(gpu));
 +                s_gpuGsActive = true;
-+                if (GSGpuBackendHighResolution())
-+                    s_fbScale = 2u;
++                // Texture room for double resolution whatever the starting rate (the menu switches it live); the
++                // window starts at the size of the starting image.
++                s_fbScale = 2u;
++                s_windowScale = GSGpuBackendHighResolution() ? 2u : 1u;
 +            }
 +            else
 +                std::fprintf(stderr, "[gs-gpu] unavailable, using the CPU rasterizer\n");
@@ -7452,7 +8336,7 @@ index e60e0ba..30b93d0 100644
  #else
          SetConfigFlags(FLAG_WINDOW_RESIZABLE);
 -        InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
-+        InitWindow(HOST_WINDOW_WIDTH * static_cast<int>(s_fbScale), HOST_WINDOW_HEIGHT * static_cast<int>(s_fbScale), title);
++        InitWindow(HOST_WINDOW_WIDTH * static_cast<int>(s_windowScale), HOST_WINDOW_HEIGHT * static_cast<int>(s_windowScale), title);
 +        if (const char *size = std::getenv("PS2X_WINDOW"); size && *size)
 +        {
 +            int w = 0, h = 0;
@@ -7465,10 +8349,12 @@ index e60e0ba..30b93d0 100644
 +        // PS2X_MUTE=1: silent (automated test runs).
 +        if (const char *mute = std::getenv("PS2X_MUTE"); mute && mute[0] == '1')
 +            SetMasterVolume(0.0f);
++        SetExitKey(KEY_NULL); // Esc is the pad's circle and closes the options menu, not the game
++        OptionsMenu::initialize();
          m_audioBackend.setAudioReady(IsAudioDeviceReady());
  #endif
          SetTargetFPS(60);
-@@ -1056,8 +1470,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1056,8 +1472,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
      {
          std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
          const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
@@ -7480,7 +8366,7 @@ index e60e0ba..30b93d0 100644
      }
  
      LoadedModule module;
-@@ -1092,6 +1507,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1092,6 +1509,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
                                        m_cpuContext.pc,
                                        elfCrc32,
                                        elfCrc32Valid);
@@ -7488,7 +8374,7 @@ index e60e0ba..30b93d0 100644
  
      RUNTIME_LOG("ELF file loaded successfully. Entry point: 0x" << std::hex << m_cpuContext.pc << std::dec);
      return true;
-@@ -1193,10 +1609,269 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
+@@ -1193,10 +1611,269 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
      return replaceFunction(address, func);
  }
  
@@ -7759,7 +8645,7 @@ index e60e0ba..30b93d0 100644
  }
  
  const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
-@@ -1221,6 +1896,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
+@@ -1221,6 +1898,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
  PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
  {
      pushDispatchPc(address);
@@ -7802,7 +8688,7 @@ index e60e0ba..30b93d0 100644
  
      uint32_t slot = 0u;
      if (generatedFunctionTableSlot(address, slot))
-@@ -1232,6 +1943,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
+@@ -1232,6 +1945,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
          }
      }
  
@@ -7817,7 +8703,7 @@ index e60e0ba..30b93d0 100644
      std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
                << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
                << " tableEnd=0x" << g_ps2RecompiledFunctionTableEnd
-@@ -1431,6 +2150,11 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
+@@ -1431,6 +2152,11 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
      }
  }
  
@@ -7829,7 +8715,7 @@ index e60e0ba..30b93d0 100644
  bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                                       R5900Context *ctx,
                                       uint32_t targetPc,
-@@ -1447,9 +2171,17 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1447,9 +2173,17 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      // this charge bounds straight-line call chains that have no local loop.
      if (m_eeScheduler && m_eeScheduler->checkpointDue(EeScheduler::kGuestDispatchCycles))
      {
@@ -7847,7 +8733,7 @@ index e60e0ba..30b93d0 100644
      if (!isCall)
      {
          if (!hasFunction(targetPc))
-@@ -1487,6 +2219,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1487,6 +2221,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      const uint32_t entryPc = ctx->pc;
      targetFn(rdram, ctx, this);
  
@@ -7863,7 +8749,7 @@ index e60e0ba..30b93d0 100644
      if (isStopRequested() || ctx->pc == 0u)
      {
          return false;
-@@ -1574,9 +2315,29 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
+@@ -1574,9 +2317,29 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
  
  void PS2Runtime::drainCompletedDmacHandlers(uint8_t *rdram)
  {
@@ -7895,7 +8781,7 @@ index e60e0ba..30b93d0 100644
      }
  }
  
-@@ -2259,6 +3020,8 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
+@@ -2259,6 +3022,8 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
                                           uint32_t tadr,
                                           uint32_t chcr)
  {
@@ -7904,7 +8790,7 @@ index e60e0ba..30b93d0 100644
      constexpr uint32_t D_PCR = 0x1000E020u;
      constexpr uint32_t D_STAT = 0x1000E010u;
      constexpr uint32_t GIF_TADR = 0x1000A030u;
-@@ -2317,7 +3080,12 @@ void PS2Runtime::postEeEvent(EeEvent event)
+@@ -2317,7 +3082,12 @@ void PS2Runtime::postEeEvent(EeEvent event)
  
  bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
  {
@@ -7918,7 +8804,7 @@ index e60e0ba..30b93d0 100644
  }
  
  [[noreturn]] void PS2Runtime::eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc)
-@@ -2464,14 +3232,17 @@ void PS2Runtime::run()
+@@ -2464,14 +3234,17 @@ void PS2Runtime::run()
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
      // A blank image to use as a framebuffer
@@ -7937,7 +8823,7 @@ index e60e0ba..30b93d0 100644
      {
          const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
          if (!asyncSetting || asyncSetting[0] != '0')
-@@ -2483,9 +3254,15 @@ void PS2Runtime::run()
+@@ -2483,9 +3256,15 @@ void PS2Runtime::run()
          }
      }
  
@@ -7953,7 +8839,7 @@ index e60e0ba..30b93d0 100644
          try
          {
              m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
-@@ -2537,33 +3314,44 @@ void PS2Runtime::run()
+@@ -2537,33 +3316,45 @@ void PS2Runtime::run()
                                                 << " vif=" << curVif
                                                 << std::endl);
  
@@ -7967,8 +8853,7 @@ index e60e0ba..30b93d0 100644
 +        uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT * s_fbScale;
          UploadFrame(frameTex, this, presentWidth, presentHeight);
  
-+        if (IsKeyPressed(KEY_F11))
-+            ToggleBorderlessWindowed(); // fills the monitor; the image is upscaled to it
++        OptionsMenu::update(*this); // F2 menu; F11 borderless fullscreen (the image is upscaled to it)
 +
          BeginDrawing();
          ClearBackground(BLACK);
@@ -7976,7 +8861,8 @@ index e60e0ba..30b93d0 100644
          const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
 +        // A half-height field (e.g. 640x224 from interlaced FFMD=1 output) fills the same TV
 +        // height as a full 448-line frame, so lay it out at double height.
-+        const bool halfHeightField = presentWidth >= 512u * s_fbScale && presentHeight * 2u <= (DEFAULT_DISPLAY_HEIGHT + 32u) * s_fbScale;
++        const uint32_t imageScale = presentWidth >= 1024u ? 2u : 1u; // double-resolution scanout or not
++        const bool halfHeightField = presentWidth >= 512u * imageScale && presentHeight * 2u <= (DEFAULT_DISPLAY_HEIGHT + 32u) * imageScale;
 +        const float layoutHeight = halfHeightField ? srcHeight * 2.0f : srcHeight;
          const float screenWidth = static_cast<float>(GetScreenWidth());
          const float screenHeight = static_cast<float>(GetScreenHeight());
@@ -7997,6 +8883,7 @@ index e60e0ba..30b93d0 100644
          {
              m_debugUiDrawCallback(*this, m_debugUiUserData);
          }
++        OptionsMenu::draw(*this);
          EndDrawing();
 +        if (s_drawShared)
 +            GSGpuShareReleaseAfterDraw();

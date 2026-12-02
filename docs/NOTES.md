@@ -636,3 +636,15 @@ despacho no runtime conforme o overlay residente.
   PS2X_SHARPNESS=<stops> (0 = mais forte, padrao 0.25). F11 = tela cheia sem borda; PS2X_WINDOW=LxA define o
   tamanho inicial (uma janela maior que a tela e encolhida pelo Windows e a imagem saiu cortada embaixo, run327).
 - DLSS: nao usado; precisa de vetores de movimento, profundidade e jitter que o jogo do PS2 nao fornece.
+- Menu de opcoes (2026-12-02, ps2_options_menu.cpp): F2 (ou o botao central do controle) abre, por cima do jogo, uma
+  tela no estilo da configuracao do sistema do PS2. Opcoes: resolucao (SSAA, muda na hora: o paraLLEl-GS e criado
+  com dynamic_super_sampling, ~78 MB de VRAM, e a imagem compartilhada tem sempre 1280x1024; run332 trocou 2x -> 1x
+  -> 16x -> 2x com o jogo rodando), renderizador (so este exige reabrir o jogo), ampliacao e nitidez, tela cheia (F11), volume, setas/WASD como analogico ou direcional, mostrar velocidade, painel de
+  depuracao (F1). Salva em ps2x_settings.ini ao lado do .exe; as opcoes de inicializacao viram valores padrao das
+  variaveis PS2X_* (a variavel ja definida no ambiente vence). Sem arquivo: GPU e 2x; VU1 em thread sempre
+  ligado (PS2X_VU1_THREAD=0 ainda desliga, para testes). PS2X_SSAA_SWITCH_AT=<s>:<taxa>,... troca a resolucao
+  sozinho (testes). Esc nao fecha
+  mais o jogo (raylib usava Esc como tecla de saida). Com o menu aberto o jogo pausa: o EeScheduler segura a GameThread
+  (e o IOP junto) no proximo vblank e o audio fica mudo; ao fechar, o vblank atrasado se reancora no agora (sem
+  correr para compensar; run331: vsync parado 35 s, depois ~37 vps). PS2X_MENU_OPEN_AT=<s>[,item] abre o menu sozinho (capturas em testes).
+- Teclado: setas/WASD agora vao para o analogico esquerdo por padrao (o Jimmy so anda pelo analogico).
