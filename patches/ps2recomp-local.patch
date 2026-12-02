@@ -11055,10 +11055,13 @@ index 0000000..932c6f5
 +    }
 +}
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index f19e281..8d7f48c 100644
+index f19e281..3d44a19 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-@@ -3,8 +3,11 @@
+@@ -1,10 +1,14 @@
++#include <chrono>
+ #include "runtime/ps2_vu1.h"
+ #include "runtime/gs/ps2_gif_arbiter.h"
  #include "runtime/gs/gs_frontend.h"
  #include "runtime/ps2_memory.h"
  #include "ps2_vu1_detail.h"
@@ -11070,7 +11073,7 @@ index f19e281..8d7f48c 100644
  #include <cfenv>
  #include <cmath>
  #include <cstdio>
-@@ -12,8 +15,19 @@
+@@ -12,8 +16,19 @@
  #include <cstring>
  #include <filesystem>
  #include <limits>
@@ -11090,7 +11093,7 @@ index f19e281..8d7f48c 100644
  namespace
  {
      constexpr uint8_t laneForComponent(uint32_t component)
-@@ -22,6 +36,152 @@ namespace
+@@ -22,6 +37,197 @@ namespace
      }
  }
  
@@ -11164,7 +11167,34 @@ index f19e281..8d7f48c 100644
 +    {
 +        static thread_local std::vector<uint8_t> packet(0x10000);
 +        static thread_local Vu1Rc c;
-+        c = Vu1Rc{};
++        // Each program starts with every pipeline idle (the caller checks). Instead of clearing the context's ready
++        // tables and flag ring (~3 KB, tens of thousands of programs a second), the program's clock starts well
++        // past everything the last one scheduled, so all old ready cycles are already in the past; only the scalar
++        // state is reset.
++        static thread_local uint64_t base = 0;
++        // PS2X_VU1_TIMING=1: every 5 s, programs run, VU1 cycles and host time per VU1 cycle.
++        static const bool timing = std::getenv("PS2X_VU1_TIMING") != nullptr;
++        static thread_local uint64_t tRuns = 0, tCycles = 0, tNanos = 0;
++        static thread_local auto tLast = std::chrono::steady_clock::now();
++        const auto t0 = timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
++        c.cyc = base;
++        c.qBusy = false;
++        c.qRdy = 0;
++        c.qVal = 0.0f;
++        c.qDi = 0;
++        c.flagHead = 0;
++        c.flagCount = 0;
++        c.fssetPending = 0;
++        c.nextDue = UINT64_MAX;
++        c.foldSticky = 0;
++        c.kick = false;
++        c.kickIssue = 0;
++        c.kickSrc = c.kickCopied = c.kickTagEnd = c.kickTotal = 0;
++        c.kickEop = false;
++        c.kickError = false;
++        c.bkReg = 0;
++        c.bkVal = 0;
++        c.unsupported = false;
 +        c.st = &st;
 +        c.mem = mem;
 +        c.memSize = memSize;
@@ -11178,7 +11208,25 @@ index f19e281..8d7f48c 100644
 +        st.vf[0][3] = 1.0f;
 +        st.vi[0] = 0;
 +        fn(c, st.pc & 0x3FF8u);
-+        cycles = c.cyc;
++        cycles = c.cyc - base;
++        // Longest VU1 latency is far below this margin, so nothing the program scheduled reaches the next start.
++        base = c.cyc + 4096u;
++        if (timing)
++        {
++            const auto t1 = std::chrono::steady_clock::now();
++            ++tRuns;
++            tCycles += cycles;
++            tNanos += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
++            if (t1 - tLast > std::chrono::seconds(5))
++            {
++                std::fprintf(stderr, "[vu1-timing] %llu programs/5s, %llu VU1 cycles, %.2f ns per cycle, %.1f%% of the thread\n",
++                             static_cast<unsigned long long>(tRuns), static_cast<unsigned long long>(tCycles),
++                             tCycles ? static_cast<double>(tNanos) / static_cast<double>(tCycles) : 0.0,
++                             100.0 * static_cast<double>(tNanos) / static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - tLast).count()));
++                tRuns = tCycles = tNanos = 0;
++                tLast = t1;
++            }
++        }
 +        return !c.unsupported && !c.kickError;
 +    }
 +}
@@ -11243,7 +11291,7 @@ index f19e281..8d7f48c 100644
  void VU1Interpreter::addVfRead(InstructionUsage &usage, uint8_t reg, uint8_t lanes)
  {
      if (lanes == 0u)
-@@ -66,6 +226,8 @@ VU1Interpreter::VU1Interpreter(Unit unit)
+@@ -66,6 +272,8 @@ VU1Interpreter::VU1Interpreter(Unit unit)
  
  void VU1Interpreter::resetScheduler()
  {
@@ -11252,7 +11300,7 @@ index f19e281..8d7f48c 100644
      m_flagPipeline = {};
      m_fdiv = {};
      m_efu = {};
-@@ -203,6 +365,14 @@ void VU1Interpreter::normalizeFmacResult(float *result, uint8_t dest,
+@@ -203,6 +411,14 @@ void VU1Interpreter::normalizeFmacResult(float *result, uint8_t dest,
          if ((dest & laneForComponent(component)) == 0u)
              continue;
  
@@ -11267,7 +11315,7 @@ index f19e281..8d7f48c 100644
          long double exactResult = 0.0L;
          if (calculateFmacExactResult(component, exactResult))
          {
-@@ -229,7 +399,7 @@ bool VU1Interpreter::calculateFmacExactResult(uint32_t component,
+@@ -229,7 +445,7 @@ bool VU1Interpreter::calculateFmacExactResult(uint32_t component,
  
      const auto operand = [this](float value)
      {
@@ -11276,7 +11324,7 @@ index f19e281..8d7f48c 100644
      };
      const auto vs = [&](uint32_t lane)
      {
-@@ -454,7 +624,7 @@ uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const
+@@ -454,7 +670,7 @@ uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const
          static constexpr uint8_t crossLeft[4] = {1u, 2u, 0u, 3u};
          static constexpr uint8_t crossRight[4] = {2u, 0u, 1u, 3u};
          const uint8_t leftComponent = op == 0x2Eu ? crossLeft[component] : static_cast<uint8_t>(component);
@@ -11285,7 +11333,7 @@ index f19e281..8d7f48c 100644
          float right = 0.0f;
          if ((op >= 0x08u && op <= 0x0Fu) || (special >= 0x08u && special <= 0x0Fu))
          {
-@@ -478,6 +648,11 @@ uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const
+@@ -478,6 +694,11 @@ uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const
          }
  
          float product = left * right;
@@ -11297,7 +11345,7 @@ index f19e281..8d7f48c 100644
          const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
          const uint8_t productFlags = normalizeFmacExactResult(product, exactProduct);
          // Product-sum instructions report Z/S/U/O from the add/subtract result
-@@ -531,8 +706,9 @@ void VU1Interpreter::updateFmacFlags(const uint8_t laneFlags[4], uint8_t dest,
+@@ -531,8 +752,9 @@ void VU1Interpreter::updateFmacFlags(const uint8_t laneFlags[4], uint8_t dest,
  
      *entry = {};
      entry->valid = true;
@@ -11308,7 +11356,7 @@ index f19e281..8d7f48c 100644
      entry->mac = mac;
      entry->status = status;
      entry->extraSticky = extraSticky;
-@@ -570,8 +746,9 @@ void VU1Interpreter::queueFsset(uint16_t immediate)
+@@ -570,8 +792,9 @@ void VU1Interpreter::queueFsset(uint16_t immediate)
          {
              entry = {};
              entry.valid = true;
@@ -11319,7 +11367,7 @@ index f19e281..8d7f48c 100644
              entry.status = static_cast<uint32_t>(immediate) & 0xFC0u;
              entry.writesSticky = true;
              return;
-@@ -589,8 +766,9 @@ void VU1Interpreter::queueClip(uint32_t clip)
+@@ -589,8 +812,9 @@ void VU1Interpreter::queueClip(uint32_t clip)
          {
              entry = {};
              entry.valid = true;
@@ -11330,7 +11378,7 @@ index f19e281..8d7f48c 100644
              entry.clip = m_workingClip;
              entry.writesClip = true;
              return;
-@@ -613,8 +791,9 @@ void VU1Interpreter::queueFcset(uint32_t clip)
+@@ -613,8 +837,9 @@ void VU1Interpreter::queueFcset(uint32_t clip)
          {
              entry = {};
              entry.valid = true;
@@ -11341,7 +11389,7 @@ index f19e281..8d7f48c 100644
              entry.clip = m_workingClip;
              entry.writesClip = true;
              return;
-@@ -628,7 +807,7 @@ void VU1Interpreter::queueQ(float value, uint32_t latency, uint32_t statusDi)
+@@ -628,7 +853,7 @@ void VU1Interpreter::queueQ(float value, uint32_t latency, uint32_t statusDi)
      uint32_t ignoredFlags = 0u;
      value = normalizeResult(value, ignoredFlags);
      m_fdiv.valid = true;
@@ -11350,7 +11398,7 @@ index f19e281..8d7f48c 100644
      m_fdiv.value = value;
      m_fdiv.statusDi = statusDi & 0x30u;
  }
-@@ -642,7 +821,8 @@ void VU1Interpreter::queueP(float value, uint32_t latency)
+@@ -642,7 +867,8 @@ void VU1Interpreter::queueP(float value, uint32_t latency)
          if (!entry.valid)
          {
              entry.valid = true;
@@ -11360,7 +11408,7 @@ index f19e281..8d7f48c 100644
              entry.value = value;
              // EFU throughput is one cycle shorter than result visibility.
              m_efuResourceReady = m_cycle + (latency > 0u ? latency - 1u : 0u);
-@@ -659,7 +839,8 @@ void VU1Interpreter::queueStore(uint32_t address, const uint32_t words[4], uint8
+@@ -659,7 +885,8 @@ void VU1Interpreter::queueStore(uint32_t address, const uint32_t words[4], uint8
          if (!store.valid)
          {
              store.valid = true;
@@ -11370,7 +11418,7 @@ index f19e281..8d7f48c 100644
              store.address = address;
              store.laneMask = laneMask;
              std::copy(words, words + 4, store.words.begin());
-@@ -680,7 +861,8 @@ void VU1Interpreter::queueVfWrite(uint8_t reg, uint8_t laneMask,
+@@ -680,7 +907,8 @@ void VU1Interpreter::queueVfWrite(uint8_t reg, uint8_t laneMask,
          {
              write = {};
              write.valid = true;
@@ -11380,7 +11428,7 @@ index f19e281..8d7f48c 100644
              write.sequence = ++m_nextWriteSequence;
              write.reg = reg;
              write.laneMask = laneMask;
-@@ -706,7 +888,8 @@ void VU1Interpreter::queueViWrite(uint8_t reg, int32_t value, uint32_t latency)
+@@ -706,7 +934,8 @@ void VU1Interpreter::queueViWrite(uint8_t reg, int32_t value, uint32_t latency)
          {
              write = {};
              write.valid = true;
@@ -11390,7 +11438,7 @@ index f19e281..8d7f48c 100644
              write.sequence = ++m_nextWriteSequence;
              write.reg = reg;
              write.value = value;
-@@ -727,7 +910,8 @@ void VU1Interpreter::queueAccWrite(uint8_t laneMask, const float value[4], uint3
+@@ -727,7 +956,8 @@ void VU1Interpreter::queueAccWrite(uint8_t laneMask, const float value[4], uint3
          {
              write = {};
              write.valid = true;
@@ -11400,7 +11448,7 @@ index f19e281..8d7f48c 100644
              write.sequence = ++m_nextWriteSequence;
              write.laneMask = laneMask;
              std::copy(value, value + 4, write.value.begin());
-@@ -744,11 +928,21 @@ void VU1Interpreter::queueAccWrite(uint8_t laneMask, const float value[4], uint3
+@@ -744,11 +974,21 @@ void VU1Interpreter::queueAccWrite(uint8_t laneMask, const float value[4], uint3
  
  void VU1Interpreter::commitReadyPipelines()
  {
@@ -11425,7 +11473,7 @@ index f19e281..8d7f48c 100644
          if (entry.writesMac)
              m_state.mac = entry.mac;
          if (entry.writesStatus)
-@@ -757,35 +951,49 @@ void VU1Interpreter::commitReadyPipelines()
+@@ -757,35 +997,49 @@ void VU1Interpreter::commitReadyPipelines()
              m_state.status = (m_state.status & 0xFF0u) | current | ((current | entry.extraSticky) << 6);
          }
          if (entry.writesSticky)
@@ -11488,7 +11536,7 @@ index f19e281..8d7f48c 100644
          if (m_activeVuData && store.address + 16u <= m_activeVuDataSize)
          {
              uint32_t oldWords[4]{};
-@@ -798,12 +1006,18 @@ void VU1Interpreter::commitReadyPipelines()
+@@ -798,12 +1052,18 @@ void VU1Interpreter::commitReadyPipelines()
              std::memcpy(m_activeVuData + store.address, oldWords, sizeof(oldWords));
          }
          store = {};
@@ -11509,7 +11557,7 @@ index f19e281..8d7f48c 100644
          for (uint32_t component = 0; component < 4u; ++component)
          {
              if ((write.laneMask & laneForComponent(component)) != 0u &&
-@@ -813,21 +1027,33 @@ void VU1Interpreter::commitReadyPipelines()
+@@ -813,21 +1073,33 @@ void VU1Interpreter::commitReadyPipelines()
              }
          }
          write = {};
@@ -11547,7 +11595,7 @@ index f19e281..8d7f48c 100644
          for (uint32_t component = 0; component < 4u; ++component)
          {
              if ((write.laneMask & laneForComponent(component)) != 0u &&
-@@ -837,7 +1063,10 @@ void VU1Interpreter::commitReadyPipelines()
+@@ -837,7 +1109,10 @@ void VU1Interpreter::commitReadyPipelines()
              }
          }
          write = {};
@@ -11558,7 +11606,7 @@ index f19e281..8d7f48c 100644
  }
  
  void VU1Interpreter::progressXgkick()
-@@ -914,11 +1143,51 @@ void VU1Interpreter::progressXgkick()
+@@ -914,11 +1189,51 @@ void VU1Interpreter::progressXgkick()
      }
  }
  
@@ -11610,7 +11658,7 @@ index f19e281..8d7f48c 100644
      if (m_activeMemory)
          m_activeMemory->submitGifPacket(GifPathId::Path1, m_xgkick.packet.data(), m_xgkick.totalBytes);
      else if (m_activeGs)
-@@ -951,8 +1220,29 @@ void VU1Interpreter::advanceOneCycle()
+@@ -951,8 +1266,29 @@ void VU1Interpreter::advanceOneCycle()
  
  void VU1Interpreter::advanceTo(uint64_t targetCycle)
  {
@@ -11640,7 +11688,7 @@ index f19e281..8d7f48c 100644
  }
  
  bool VU1Interpreter::pipelinesPending() const
-@@ -1620,10 +1910,195 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
+@@ -1620,10 +1956,195 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
      run(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
  }
  
@@ -11836,7 +11884,7 @@ index f19e281..8d7f48c 100644
      m_activeVuData = vuData;
      m_activeVuDataSize = dataSize;
      m_activeGs = &gs;
-@@ -1631,6 +2106,27 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1631,6 +2152,27 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
  
      const int previousRoundingMode = std::fegetround();
      const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
@@ -11864,7 +11912,7 @@ index f19e281..8d7f48c 100644
      const uint64_t budgetEnd = m_cycle + maxCycles;
      bool programEnded = false;
      while (m_cycle < budgetEnd && !m_stopRequested)
-@@ -1763,7 +2259,61 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1763,7 +2305,61 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
              queueViWrite(writtenVi, newVi, latency);
          }
  
@@ -11926,7 +11974,7 @@ index f19e281..8d7f48c 100644
          if (writtenVi != 0u && decoded.lowerUsage.delaysNextBranchRead)
              recordViWriteForBranch(writtenVi, oldVi);
  
-@@ -1832,6 +2382,36 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1832,6 +2428,36 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
          m_pendingHaltD = false;
          m_pendingHaltT = false;
      }
@@ -12072,10 +12120,10 @@ index 6974254..104fd5f 100644
      // Upper opcode decoding (bits 5:0 of upper word)
 diff --git a/ps2xRuntime/src/lib/vu/vu1_recomp.h b/ps2xRuntime/src/lib/vu/vu1_recomp.h
 new file mode 100644
-index 0000000..dfd98db
+index 0000000..f4b598e
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/vu/vu1_recomp.h
-@@ -0,0 +1,822 @@
+@@ -0,0 +1,830 @@
 +// VU1 microcode recompiled to C++ (see tools/vu1_recomp.py). Generated programs run on a Vu1Rc context and
 +// reproduce VU1Interpreter exactly: register writes land immediately but every read stalls on the same
 +// per-register ready cycles, while Q, the flag pipeline and XGKICK keep real cycle timing. Arithmetic below is
@@ -12435,6 +12483,22 @@ index 0000000..dfd98db
 +        return f;
 +    }
 +
++    // Stall for one register's lanes (mask: bit k = lane k, x first): the latest of their ready cycles and cyc.
++    template <int laneMask>
++    VU1RC_INLINE uint64_t readyMax(const uint64_t *rdy, uint64_t cyc)
++    {
++        constexpr int dwordMask = ((laneMask & 1) ? 0x03 : 0) | ((laneMask & 2) ? 0x0C : 0) | ((laneMask & 4) ? 0x30 : 0) |
++                                  ((laneMask & 8) ? 0xC0 : 0);
++        __m256i v = _mm256_blend_epi32(_mm256_setzero_si256(), _mm256_loadu_si256(reinterpret_cast<const __m256i *>(rdy)), dwordMask);
++        // Ready cycles stay far below 2^63, so the signed 64-bit compare orders them.
++        __m256i sw = _mm256_permute4x64_epi64(v, 0x4E);
++        v = _mm256_blendv_epi8(v, sw, _mm256_cmpgt_epi64(sw, v));
++        sw = _mm256_shuffle_epi32(v, 0x4E);
++        v = _mm256_blendv_epi8(v, sw, _mm256_cmpgt_epi64(sw, v));
++        const uint64_t r = static_cast<uint64_t>(_mm_cvtsi128_si64(_mm256_castsi256_si128(v)));
++        return r > cyc ? r : cyc;
++    }
++
 +    // ---- FMAC ----
 +    enum class Op
 +    {
@@ -12725,27 +12789,19 @@ index 0000000..dfd98db
 +        return static_cast<int32_t>(scaled);
 +    }
 +
-+    inline void clip(Vu1Rc &c, const float fs[4], const float ft[4])
++    VU1RC_INLINE void clip(Vu1Rc &c, const float fs[4], const float ft[4])
 +    {
++        // +x/-x/+y/-y/+z/-z: |fs| beyond |ft.w| compared as sign-magnitude integers (denormal w counts as tiny).
 +        uint32_t wBits;
 +        std::memcpy(&wBits, &ft[3], 4);
 +        const int32_t limit = (wBits & 0x7F800000u) != 0u ? static_cast<int32_t>(wBits & 0x7FFFFFFFu) : 0x007FFFFF;
-+        auto exceeds = [limit](float value, uint32_t signMask)
-+        {
-+            uint32_t bits;
-+            std::memcpy(&bits, &value, 4);
-+            bits ^= signMask;
-+            int32_t ordered;
-+            std::memcpy(&ordered, &bits, 4);
-+            return ordered > limit;
-+        };
-+        uint32_t flags = 0u;
-+        if (exceeds(fs[0], 0u)) flags |= 0x01u;
-+        if (exceeds(fs[0], 0x80000000u)) flags |= 0x02u;
-+        if (exceeds(fs[1], 0u)) flags |= 0x04u;
-+        if (exceeds(fs[1], 0x80000000u)) flags |= 0x08u;
-+        if (exceeds(fs[2], 0u)) flags |= 0x10u;
-+        if (exceeds(fs[2], 0x80000000u)) flags |= 0x20u;
++        const __m128i bits = _mm_loadu_si128(reinterpret_cast<const __m128i *>(fs));
++        const __m128i lim = _mm_set1_epi32(limit);
++        const int pos = _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(bits, lim)));
++        const int neg = _mm_movemask_ps(_mm_castsi128_ps(
++            _mm_cmpgt_epi32(_mm_xor_si128(bits, _mm_set1_epi32(static_cast<int>(0x80000000u))), lim)));
++        const uint32_t flags = static_cast<uint32_t>((pos & 1) | ((neg & 1) << 1) | ((pos & 2) << 1) | ((neg & 2) << 2) |
++                                                     ((pos & 4) << 2) | ((neg & 4) << 3));
 +        c.workingClip = ((c.workingClip << 6) | (flags & 0x3Fu)) & 0xFFFFFFu;
 +        Vu1Rc::Flag &e = pushFlag(c);
 +        e.clip = c.workingClip;
@@ -12809,19 +12865,19 @@ index 0000000..dfd98db
 +    }
 +
 +    // Stores become visible one cycle later; PATH1 copies of that boundary already see them.
-+    inline void store(Vu1Rc &c, uint32_t address, const float v[4], uint8_t dest)
++    VU1RC_INLINE void store(Vu1Rc &c, uint32_t address, const float v[4], uint8_t dest)
 +    {
 +        kickCatchUp(c, c.cyc);
 +        if (address + 16u > c.memSize)
 +            return;
-+        uint32_t words[4];
-+        std::memcpy(words, v, 16);
-+        uint32_t old[4];
-+        std::memcpy(old, c.mem + address, 16);
-+        for (uint32_t k = 0; k < 4u; ++k)
-+            if (dest & lane(k))
-+                old[k] = words[k];
-+        std::memcpy(c.mem + address, old, 16);
++        __m128 value = _mm_loadu_ps(v);
++        if (dest != 15u)
++        {
++            // dest: x = 8 ... w = 1; lane k of the vector is x..w.
++            const __m128i keep = _mm_set_epi32((dest & 1u) ? -1 : 0, (dest & 2u) ? -1 : 0, (dest & 4u) ? -1 : 0, (dest & 8u) ? -1 : 0);
++            value = _mm_blendv_ps(_mm_loadu_ps(reinterpret_cast<const float *>(c.mem + address)), value, _mm_castsi128_ps(keep));
++        }
++        _mm_storeu_ps(reinterpret_cast<float *>(c.mem + address), value);
 +    }
 +
 +    inline void storeInt(Vu1Rc &c, uint32_t address, int32_t vi, uint8_t dest)

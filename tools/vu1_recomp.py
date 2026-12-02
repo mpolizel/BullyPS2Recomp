@@ -469,16 +469,23 @@ class Gen:
             return lres
         out.append(f"{ind}{{")
         conds = []
+        vf_lanes = {}
         for reg, mask in p.vf_reads:
             for k, (_, bit) in enumerate(LANES):
                 if mask & bit and reg != 0 and self.needs_check(blk, ("vf", reg, k)):
-                    conds.append(f"c.vfRdy[{reg}][{k}]")
+                    vf_lanes.setdefault(reg, set()).add(k)
+        grouped = []
+        for reg, ks in vf_lanes.items():
+            for k in sorted(ks):
+                conds.append(f"c.vfRdy[{reg}][{k}]")
         for r in sorted(p.vi_reads):
             if self.needs_check(blk, ("vi", r)):
                 conds.append(f"c.viRdy[{r}]")
         for k, (_, bit) in enumerate(LANES):
             if p.acc_read & bit and self.needs_check(blk, ("acc", k)):
                 conds.append(f"c.accRdy[{k}]")
+        for reg, lane_mask in grouped:
+            out.append(f"{ind}    cyc = vu1rc::readyMax<{lane_mask}>(c.vfRdy[{reg}], cyc);")
         for x in dict.fromkeys(conds):
             out.append(f"{ind}    if ({x} > cyc) cyc = {x};")
         if p.fdiv:
@@ -527,16 +534,208 @@ class Gen:
             reg, lat, quirk = lres["vi"]
             if quirk:
                 out.append(f"{ind}        c.bkVal = st.vi[{reg}]; st.vi[{reg}] = IV; c.viRdy[{reg}] = cyc + {lat}; c.bkReg = {reg};")
+                blk["bk0"] = False
             else:
-                out.append(f"{ind}        st.vi[{reg}] = IV; c.viRdy[{reg}] = cyc + {lat}; c.bkReg = 0;")
+                out.append(f"{ind}        st.vi[{reg}] = IV; c.viRdy[{reg}] = cyc + {lat};" + ("" if blk.get("bk0") else " c.bkReg = 0;"))
+                blk["bk0"] = True
             blk["w"][("vi", reg)] = (k_now, lat)
-        else:
+        elif not blk.get("bk0"):
             out.append(f"{ind}        c.bkReg = 0;")
+            blk["bk0"] = True
         out.append(f"{ind}    }}")
         out.append(f"{ind}    cyc += 1;")
         out.append(f"{ind}}}")
         blk["k"] += 1
         return lres
+
+    @staticmethod
+    def merge_groups(name, funcs, targets, max_lines):
+        """Neighbouring blocks share a function of at most ~max_lines lines (VU1_RECOMP_GROUP, default 1000; 0 = one function per
+        block): exits to a block of the same group jump straight to its label, the rest return to the dispatcher.
+        Whole-program functions defeated the optimizer; groups keep functions small enough while most block exits
+        (loops, fall-through) skip the call and the prologue's callee-saved spills."""
+        header_starts = ("uint64_t cyc = c.cyc;", "alignas(16) float A[4]", "int32_t IV = 0;", "bool BT = false;",
+                         "uint32_t JT = 0;", "(void)A;")
+        groups, cur, size = [], [], 0
+        for f in funcs:
+            if cur and size + len(f) > max_lines:
+                groups.append(cur)
+                cur, size = [], 0
+            cur.append(f)
+            size += len(f)
+        if cur:
+            groups.append(cur)
+        pc_of = lambda f: int(f[0].split("_b")[-1].split("(")[0], 16)
+        group_of = {}
+        for gi, g in enumerate(groups):
+            for f in g:
+                group_of[pc_of(f)] = gi
+        lab = lambda pc: f"L_{pc:04x}"
+        exit_const = re.compile(r"c\.cyc = cyc; return (0x[0-9a-fA-F]+)u;")
+        exit_cond = re.compile(r"c\.cyc = cyc; return (\w+) \? (0x[0-9a-fA-F]+)u : (0x[0-9a-fA-F]+)u;")
+        lines = []
+        for gi, g in enumerate(groups):
+            def jump(pc):
+                return f"goto {lab(pc)};" if group_of.get(pc) == gi else f"return {pc:#x}u;"
+            lines.append(f"static __declspec(noinline) uint32_t {name}_g{gi}(Vu1Rc &c, VU1State &st, uint32_t pc)")
+            lines.append("{")
+            lines.append("    uint64_t cyc = c.cyc;")
+            lines.append("    alignas(16) float A[4] = {}, B[4] = {}, C[4] = {}, R[4] = {}, L[4] = {};")
+            lines.append("    int32_t IV = 0;")
+            lines.append("    bool BT = false;")
+            lines.append("    uint32_t JT = 0;")
+            lines.append("    (void)A; (void)B; (void)C; (void)R; (void)L; (void)IV; (void)BT; (void)JT;")
+            lines.append("    switch (pc)")
+            lines.append("    {")
+            for f in g:
+                lines.append(f"    case {pc_of(f):#x}: goto {lab(pc_of(f))};")
+            lines.append("    default: c.unsupported = true; st.pc = pc; return pc;")
+            lines.append("    }")
+            for f in g:
+                lines.append(f"{lab(pc_of(f))}:")
+                lines.append("    {")
+                for line in f[2:-1]:
+                    if line.strip().startswith(header_starts):
+                        continue
+                    if "return" in line and "c.unsupported = true" not in line and "0x10000u" not in line:
+                        m = exit_cond.search(line)
+                        if m:
+                            line = line[:m.start()] + f"c.cyc = cyc; if ({m.group(1)}) {{ {jump(int(m.group(2), 16))} }} {jump(int(m.group(3), 16))}" + line[m.end():]
+                        else:
+                            m = exit_const.search(line)
+                            if m:
+                                line = line[:m.start()] + "c.cyc = cyc; " + jump(int(m.group(1), 16)) + line[m.end():]
+                    lines.append(line)
+                lines.append("    }")
+            lines.append("}")
+            lines.append("")
+        lines.append(f"uint32_t {name}(Vu1Rc &c, uint32_t pc)")
+        lines.append("{")
+        lines.append("    VU1State &st = *c.st;")
+        lines.append("    for (;;)")
+        lines.append("    {")
+        lines.append("        uint32_t r;")
+        lines.append("        switch (pc)")
+        lines.append("        {")
+        for pc in sorted(targets):
+            if pc in group_of:
+                lines.append(f"        case {pc:#x}: r = {name}_g{group_of[pc]}(c, st, pc); break;")
+        lines.append("        default: c.unsupported = true; st.pc = pc; return pc;")
+        lines.append("        }")
+        lines.append("        if (c.unsupported) return st.pc;")
+        lines.append("        if (r & 0x10000u) return r & 0x3FFFu;")
+        lines.append("        pc = r;")
+        lines.append("    }")
+        lines.append("}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def merge_blocks(name, funcs, targets):
+        """All blocks of the program in one function: a block's exit jumps straight to the next block's label (or
+        through the pc switch for computed targets) instead of returning to a dispatch loop, so there is no call,
+        prologue (callee-saved XMM spills) or reload of the context per block. Opt-in: VU1_RECOMP_MERGE=1."""
+        header_starts = ("uint64_t cyc = c.cyc;", "alignas(16) float A[4]", "int32_t IV = 0;", "bool BT = false;",
+                         "uint32_t JT = 0;", "(void)A;")
+        lab = lambda pc: f"L_{pc:04x}"
+
+        def jump(pc):
+            return f"goto {lab(pc)};" if pc in targets else f"pc = {pc:#x}u; goto dispatch;"
+
+        exit_const = re.compile(r"c\.cyc = cyc; return (0x[0-9a-fA-F]+)u;")
+        exit_cond = re.compile(r"c\.cyc = cyc; return (\w+) \? (0x[0-9a-fA-F]+)u : (0x[0-9a-fA-F]+)u;")
+        exit_var = re.compile(r"c\.cyc = cyc; return (\w+);")
+        exit_end = re.compile(r"return 0x10000u \| (0x[0-9a-fA-F]+)u;")
+        lines = [f"uint32_t {name}(Vu1Rc &c, uint32_t pc)", "{",
+                 "    VU1State &st = *c.st;",
+                 "    uint64_t cyc = c.cyc;",
+                 "    alignas(16) float A[4] = {}, B[4] = {}, C[4] = {}, R[4] = {}, L[4] = {};",
+                 "    int32_t IV = 0;",
+                 "    bool BT = false;",
+                 "    uint32_t JT = 0;",
+                 "    (void)A; (void)B; (void)C; (void)R; (void)L; (void)IV; (void)BT; (void)JT;",
+                 "dispatch:",
+                 "    switch (pc)",
+                 "    {"]
+        for pc in sorted(targets):
+            lines.append(f"    case {pc:#x}: goto {lab(pc)};")
+        lines.append("    default: c.cyc = cyc; c.unsupported = true; st.pc = pc; return pc;")
+        lines.append("    }")
+        for f in funcs:
+            sig = f[0]
+            pc = int(sig.split("_b")[-1].split("(")[0], 16)
+            lines.append(f"{lab(pc)}:")
+            lines.append("    {")
+            for line in f[2:-1]:
+                if line.strip().startswith(header_starts):
+                    continue
+                if "return" in line and "c.unsupported = true" not in line:
+                    m = exit_end.search(line)
+                    if m:
+                        line = line[:m.start()] + f"return {m.group(1)}u;" + line[m.end():]
+                    else:
+                        m = exit_cond.search(line)
+                        if m:
+                            line = line[:m.start()] + f"c.cyc = cyc; if ({m.group(1)}) {jump(int(m.group(2), 16))} {jump(int(m.group(3), 16))}" + line[m.end():]
+                        else:
+                            m = exit_const.search(line)
+                            if m:
+                                line = line[:m.start()] + "c.cyc = cyc; " + jump(int(m.group(1), 16)) + line[m.end():]
+                            else:
+                                m = exit_var.search(line)
+                                if m:
+                                    line = line[:m.start()] + f"c.cyc = cyc; pc = {m.group(1)}; goto dispatch;" + line[m.end():]
+                lines.append(line)
+            lines.append("    }")
+        lines.append("}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def localize_ready(func):
+        """Ready cycles a block touches become locals (loaded at entry, stored back before every return): kept in
+        registers instead of a store per written lane and a store-forwarded load per check."""
+        pat = re.compile(r"c\.(vfRdy\[(\d+)\]\[(\d)\]|viRdy\[(\d+)\]|accRdy\[(\d)\])")
+        names = {}
+        written = set()
+
+        def local(m):
+            if m.group(2) is not None:
+                n = f"rv{m.group(2)}_{m.group(3)}"
+            elif m.group(4) is not None:
+                n = f"ri{m.group(4)}"
+            else:
+                n = f"ra{m.group(5)}"
+            names[n] = "c." + m.group(1)
+            return n
+
+        body = []
+        for i, line in enumerate(func):
+            if i < 2 or line == "}":
+                body.append(line)
+                continue
+            new = pat.sub(local, line)
+            for n in names:
+                if (n + " = cyc") in new:
+                    written.add(n)
+            body.append(new)
+        if not names:
+            return func
+        # Only the ones a check reads need their entry value; written-only ones are always written before the
+        # block's normal exits (an early exit is an abort or the program's end, after which they are never read).
+        read = set()
+        for line in body:
+            for n in names:
+                if ("(" + n + " > cyc)") in line:
+                    read.add(n)
+        decl = ["    uint64_t " + ", ".join((f"{n} = {src}" if n in read else f"{n} = 0") for n, src in sorted(names.items())) + ";"]
+        flush = " ".join(f"{names[n]} = {n};" for n in sorted(written))
+        out = body[:2] + decl
+        for line in body[2:]:
+            if flush and "return" in line:
+                stripped = line.lstrip()
+                out.append(line[:len(line) - len(stripped)] + flush + " " + stripped)
+            else:
+                out.append(line)
+        return out
 
     @staticmethod
     def vf_writeback(ind, reg, dest, lat, src):
@@ -550,11 +749,7 @@ class Gen:
             imm = sum(1 << k for k in lanes)
             value = f"_mm_blend_ps(_mm_loadu_ps(st.vf[{reg}]), {value}, {imm})"
         lines = [f"{ind}        _mm_storeu_ps(st.vf[{reg}], {value});"]
-        if len(lanes) == 4:
-            lines.append(f"{ind}        _mm256_storeu_si256(reinterpret_cast<__m256i *>(c.vfRdy[{reg}]), "
-                         f"_mm256_set1_epi64x(static_cast<int64_t>(cyc + {lat})));")
-        else:
-            lines.append(f"{ind}        " + " ".join(f"c.vfRdy[{reg}][{k}] = cyc + {lat};" for k in lanes))
+        lines.append(f"{ind}        " + " ".join(f"c.vfRdy[{reg}][{k}] = cyc + {lat};" for k in lanes))
         return lines
 
     def pair_at(self, pc):
@@ -713,6 +908,14 @@ class Gen:
             blk = {"k": 0, "w": {}, "n": set()}
         if cur is not None:
             close_block(0)
+        funcs = [self.localize_ready(f) for f in funcs]
+        # Whole-program merge (VU1_RECOMP_MERGE=1) made MSVC give up optimizing the giant function: 7.7 -> 40 ns per
+        # VU1 cycle. Kept for experiments; one function per block is the default.
+        if os.environ.get("VU1_RECOMP_MERGE") == "1":
+            return self.merge_blocks(name, funcs, targets)
+        group_lines = int(os.environ.get("VU1_RECOMP_GROUP", "1000"))
+        if group_lines > 0:
+            return self.merge_groups(name, funcs, targets, group_lines)
         lines = []
         for f in funcs:
             lines.extend(f)

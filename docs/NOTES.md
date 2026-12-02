@@ -697,3 +697,21 @@ despacho no runtime conforme o overlay residente.
 - Resultado: cutscene ~41 -> ~43-44 vps (run360). Ganho pequeno: o custo e por instrucao do VU1 e esta espalhado.
   Para 60 vps precisa reescrever o recompilador do VU1 (registradores em variaveis locais por bloco, esperas do
   pipeline calculadas na geracao, flags so onde ha leitor).
+- Rodada 2 (2026-12-02 noite), exata (220 mil programas, 0 diferencas): prontidao de 3-4 componentes de um registrador
+  numa passada AVX2 (readyMax), clip e store do VU1 em linha com SSE, "c.bkReg = 0" repetido removido, e o contexto
+  Vu1Rc nao e mais zerado a cada programa (~3 KB, ~32 mil programas/s): o relogio de cada programa comeca 4096
+  ciclos depois do anterior, entao tempos de prontidao antigos ja estao no passado. Velocidade igual (~43 vps).
+- Medida nova: PS2X_VU1_TIMING=1 imprime programas, ciclos do VU1 e ns por ciclo. Cutscene: ~32 mil programas/s,
+  ~104 milhoes de ciclos do VU1/s, 8,2 ns por ciclo, ~85% da thread nos programas. Para 60 vps seriam ~145 milhoes
+  de ciclos/s: precisa de <= ~5,8 ns por ciclo (~30% mais rapido). Cortar instrucoes de controle por par nao mudou
+  o ns/ciclo; a proxima tentativa e tirar o encadeamento de tempo por par (cyc calculado estaticamente no bloco a
+  partir dos tempos de prontidao na entrada: caminho mais longo num DAG) e juntar blocos para tirar o prologo de
+  cada chamada (salva 10 registradores XMM).
+- Rodada 3 (2026-12-02 noite), exata (380 mil programas, 0 diferencas), medida em ns por ciclo do VU1
+  (PS2X_VU1_TIMING, cutscene):
+  - tempos de prontidao como variaveis locais por bloco (carregados na entrada so os lidos, gravados nas saidas):
+    8,2 -> 7,75 ns.
+  - blocos vizinhos juntos em funcoes de ate ~1000 linhas (VU1_RECOMP_GROUP; saltos internos viram goto, o resto
+    volta ao despachante): 7,75 -> 7,1 ns. 300 linhas: 7,5; 3000: 7,1; o programa inteiro numa funcao (~30 mil
+    linhas, VU1_RECOMP_MERGE=1): 40 ns (o MSVC desiste de otimizar).
+  - Cutscene ~41 -> ~45-46 vps (run373). Para 60 vps falta chegar a ~5,8 ns por ciclo.
