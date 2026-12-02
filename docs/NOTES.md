@@ -766,3 +766,19 @@ despacho no runtime conforme o overlay residente.
     errada: era a falta de SSAA. Nao ha passe de borrado no jogo (nenhum desenho le o proprio quadro de volta) e
     quase todas as texturas tem MXL=0 (sem mipmaps), entao LOD/mipmap nao ajudam.
   - Janela menor que a imagem: reducao por area (+ RCAS quando a ampliacao esta ligada).
+- Queda para 3 vps numa tela de carregamento (2026-12-02, jogo do usuario): uma funcao do jogo le, a cada quadro,
+  uma tabela por um handle invalido; o endereco cai em KSEG2/3 sem TLB. Cada leitura lancava uma excecao C++
+  (translateAddress) capturada no Load32: o desenrolar consumia a GameThread. Agora PS2Runtime::Load*/Store*
+  testam o endereco antes (PS2Memory::isUnmappedTlbAddress): mesmo resultado (erro de endereco, leitura = 0), sem
+  excecao; as 16 primeiras vao para o log ("[mem] unmapped ...", com o pc). Nao reproduzido nos testes automaticos.
+- Trapacas (2026-12-02, ps2_cheats.cpp): pagina "Trapacas" no menu (F2). Le os .pnach da pasta cheats\ ao lado do
+  executavel (formato PCSX2: byte/short/word/double/extended; extended 0/1/2 = escrita 8/16/32 bits, D/E =
+  condicionais de 16 bits, ex. botoes do controle em 0x6D5DC2) e aplica os ligados a cada vblank. Escolhas no
+  ps2x_settings.ini (cheat_on=<nome>). Patches que escrevem no codigo executavel (secoes SHF_EXECINSTR do ELF) sao
+  listados como "nao suportado": o codigo foi recompilado para C++ e nao e lido da RAM. O arquivo de codigos do
+  Bully (CRC 28703748) e local, fora do repo: vida, dinheiro, medidor de encrenca, relogio, sprint, invisivel,
+  invulneravel (fontes: IRISHDEVELOPERDEV/pcsx2-cheats, gamehacking.org). Testes: PS2X_CHEATS_ON=<prefixo>|...,
+  chave cheats=1 no PS2X_MENU_SCRIPT. Ainda nao testado no jogo.
+  - Proximo passo possivel: patches de codigo (60 FPS, sem DOF, municao infinita, status 100%...) exigem aplicar a
+    instrucao na recompilacao (PS2Recomp tem [patches] instructions no config.toml) ou gerar as duas versoes com
+    uma chave em tempo de execucao.
