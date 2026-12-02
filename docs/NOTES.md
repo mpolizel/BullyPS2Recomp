@@ -648,3 +648,8 @@ despacho no runtime conforme o overlay residente.
   (e o IOP junto) no proximo vblank e o audio fica mudo; ao fechar, o vblank atrasado se reancora no agora (sem
   correr para compensar; run331: vsync parado 35 s, depois ~37 vps). PS2X_MENU_OPEN_AT=<s>[,item] abre o menu sozinho (capturas em testes).
 - Teclado: setas/WASD agora vao para o analogico esquerdo por padrao (o Jimmy so anda pelo analogico).
+- Widescreen (2026-12-02): o Bully le o tipo de TV da configuracao do sistema do PS2 (GetOsdConfigParam,
+  screenType) e, com 16:9, desenha um campo de visao mais largo, tira as faixas de cinema das cutscenes e ajusta o
+  HUD (minimapa continua redondo; run333/run334). PS2X_WIDESCREEN=1 informa 16:9 ao jogo e mostra a saida esticada
+  para 16:9 (largura x 4/3). No menu: "Formato da tela" (vale ao reabrir, o jogo le o tipo de TV no boot). Padrao
+  sem arquivo de configuracao: 16:9.

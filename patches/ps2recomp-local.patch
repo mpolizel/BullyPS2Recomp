@@ -4186,6 +4186,21 @@ index ccfca5e..011bb39 100644
          if (bytesRead > 0)
          {
              ps2TraceGuestRangeWrite(rdram, bufAddr, static_cast<uint32_t>(bytesRead), "fioRead", ctx);
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/Runtime.h b/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/Runtime.h
+index 6204325..7b8a434 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/Runtime.h
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/Runtime.h
+@@ -315,6 +315,10 @@ static void ensureOsdConfigInitialized()
+     int tz = clampTimezoneOffset(getTimezoneOffsetMinutes());
+     uint32_t spdifMode = 1;   // disabled
+     uint32_t screenType = 0;  // 4:3
++    // PS2X_WIDESCREEN=1: the system configuration says 16:9 TV, as a PS2 set up for a widescreen set; games that
++    // honour it render a wider field of view (the window stretches the output to match).
++    if (const char *wide = std::getenv("PS2X_WIDESCREEN"); wide && wide[0] == '1')
++        screenType = 2;
+     uint32_t videoOutput = 0; // RGB
+     uint32_t japLanguage = 1; // non-japanese
+     uint32_t ps1drvConfig = 0;
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
 index 07fcd29..f98bcc5 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
@@ -6975,10 +6990,10 @@ index 95f0c19..e113d4e 100644
      if (decodeEeTimerRegister(address, timerIndex, timerOffset))
 diff --git a/ps2xRuntime/src/lib/ps2_options_menu.cpp b/ps2xRuntime/src/lib/ps2_options_menu.cpp
 new file mode 100644
-index 0000000..4a90850
+index 0000000..36ea76e
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/ps2_options_menu.cpp
-@@ -0,0 +1,699 @@
+@@ -0,0 +1,709 @@
 +#include "ps2_options_menu.h"
 +#include "ps2_runtime.h"
 +#include "runtime/ee_scheduler.h"
@@ -7005,6 +7020,7 @@ index 0000000..4a90850
 +        {
 +            int ssaa = 4;           // PS2X_GS_SSAA (startup)
 +            bool gpu = true;        // PS2X_GS=gpu (startup)
++            bool widescreen = true; // PS2X_WIDESCREEN (startup: the game reads the TV type at boot)
 +            bool upscale = true;
 +            int sharpness = 7;      // 0..8; RCAS stops = (8 - level) * 0.25
 +            bool fullscreen = false;
@@ -7035,6 +7051,7 @@ index 0000000..4a90850
 +            out << "# PS2Recomp host settings (options menu: F2)\n";
 +            out << "resolution_ssaa=" << s_settings.ssaa << "\n";
 +            out << "renderer_gpu=" << (s_settings.gpu ? 1 : 0) << "\n";
++            out << "widescreen=" << (s_settings.widescreen ? 1 : 0) << "\n";
 +            out << "upscale=" << (s_settings.upscale ? 1 : 0) << "\n";
 +            out << "sharpness=" << s_settings.sharpness << "\n";
 +            out << "fullscreen=" << (s_settings.fullscreen ? 1 : 0) << "\n";
@@ -7102,6 +7119,7 @@ index 0000000..4a90850
 +        enum Item
 +        {
 +            kResolution,
++            kAspect,
 +            kRenderer,
 +            kUpscale,
 +            kSharpness,
@@ -7119,6 +7137,7 @@ index 0000000..4a90850
 +            switch (item)
 +            {
 +            case kResolution: return "Resolução";
++            case kAspect: return "Formato da tela";
 +            case kRenderer: return "Renderizador";
 +            case kUpscale: return "Ampliação para a tela";
 +            case kSharpness: return "Nitidez da ampliação";
@@ -7134,7 +7153,7 @@ index 0000000..4a90850
 +
 +        bool startupOnly(int item)
 +        {
-+            return item == kRenderer;
++            return item == kRenderer || item == kAspect;
 +        }
 +
 +        // Text value, or empty for bar-style values (drawn separately).
@@ -7151,6 +7170,7 @@ index 0000000..4a90850
 +                case 8: return "2× com suavização 8×";
 +                default: return "2× com suavização 16×";
 +                }
++            case kAspect: return st.widescreen ? "16:9 (widescreen)" : "4:3";
 +            case kRenderer: return st.gpu ? "Placa de vídeo (Vulkan)" : "Processador";
 +            case kUpscale: return st.upscale ? "Ligada (FSR 1)" : "Desligada";
 +            case kFullscreen: return st.fullscreen ? "Ligada" : "Desligada";
@@ -7208,6 +7228,7 @@ index 0000000..4a90850
 +                break;
 +            }
 +            case kRenderer: st.gpu = !st.gpu; break;
++            case kAspect: st.widescreen = !st.widescreen; break;
 +            case kUpscale: st.upscale = !st.upscale; break;
 +            case kSharpness: st.sharpness = dir == 0 ? (st.sharpness + 1) % 9 : std::clamp(st.sharpness + step, 0, 8); break;
 +            case kFullscreen: st.fullscreen = !st.fullscreen; break;
@@ -7222,7 +7243,7 @@ index 0000000..4a90850
 +
 +        bool pendingRestart()
 +        {
-+            return s_settings.gpu != s_startup.gpu;
++            return s_settings.gpu != s_startup.gpu || s_settings.widescreen != s_startup.widescreen;
 +        }
 +
 +        void setOpen(bool open)
@@ -7300,6 +7321,7 @@ index 0000000..4a90850
 +            const int value = std::atoi(line.c_str() + eq + 1);
 +            if (key == "resolution_ssaa") st.ssaa = (value >= 16) ? 16 : (value >= 8) ? 8 : (value >= 4) ? 4 : 1;
 +            else if (key == "renderer_gpu") st.gpu = value != 0;
++            else if (key == "widescreen") st.widescreen = value != 0;
 +            else if (key == "upscale") st.upscale = value != 0;
 +            else if (key == "sharpness") st.sharpness = std::clamp(value, 0, 8);
 +            else if (key == "fullscreen") st.fullscreen = value != 0;
@@ -7312,6 +7334,7 @@ index 0000000..4a90850
 +        // the menu shows, since that is what runs).
 +        setEnvDefault("PS2X_GS", st.gpu ? "gpu" : "cpu");
 +        setEnvDefault("PS2X_GS_SSAA", std::to_string(st.ssaa));
++        setEnvDefault("PS2X_WIDESCREEN", st.widescreen ? "1" : "0");
 +        setEnvDefault("PS2X_VU1_THREAD", "1"); // the tested and fastest mode; PS2X_VU1_THREAD=0 for experiments
 +        if (const char *gs = std::getenv("PS2X_GS"))
 +            st.gpu = std::string(gs) == "gpu";
@@ -7320,6 +7343,8 @@ index 0000000..4a90850
 +            const int v = std::atoi(ssaa);
 +            st.ssaa = (v >= 16) ? 16 : (v >= 8) ? 8 : (v >= 4) ? 4 : 1;
 +        }
++        if (const char *wide = std::getenv("PS2X_WIDESCREEN"))
++            st.widescreen = wide[0] == '1';
 +        if (const char *up = std::getenv("PS2X_UPSCALE"))
 +            st.upscale = up[0] != '0';
 +        if (const char *sharp = std::getenv("PS2X_SHARPNESS"); sharp && *sharp)
@@ -7610,7 +7635,7 @@ index 0000000..4a90850
 +        const float noteSize = 21.0f * u;
 +        text("* vale na próxima vez que o jogo abrir", left, noteY, noteSize, withAlpha(kTextDim, a));
 +        if (pendingRestart())
-+            text("Reinicie o jogo para trocar o renderizador.", left, noteY + noteSize * 1.4f, noteSize,
++            text("Reinicie o jogo para aplicar as opções marcadas com *.", left, noteY + noteSize * 1.4f, noteSize,
 +                 withAlpha(Color{255, 214, 120, 255}, a));
 +        else if (s_selected == kResolution && !s_startup.gpu)
 +            text("A resolução só muda com o renderizador da placa de vídeo.", left, noteY + noteSize * 1.4f, noteSize,
@@ -7736,7 +7761,7 @@ index 8590f14..f7c9311 100644
              clearBit(PAD_CROSS);
          if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..4d33661 100644
+index e60e0ba..d052524 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,4 @@
@@ -8839,7 +8864,7 @@ index e60e0ba..4d33661 100644
          try
          {
              m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
-@@ -2537,33 +3316,45 @@ void PS2Runtime::run()
+@@ -2537,33 +3316,48 @@ void PS2Runtime::run()
                                                 << " vif=" << curVif
                                                 << std::endl);
  
@@ -8864,12 +8889,16 @@ index e60e0ba..4d33661 100644
 +        const uint32_t imageScale = presentWidth >= 1024u ? 2u : 1u; // double-resolution scanout or not
 +        const bool halfHeightField = presentWidth >= 512u * imageScale && presentHeight * 2u <= (DEFAULT_DISPLAY_HEIGHT + 32u) * imageScale;
 +        const float layoutHeight = halfHeightField ? srcHeight * 2.0f : srcHeight;
++        // Widescreen: the game draws a 16:9 view into its 4:3 frame; show it at 16:9.
++        static const bool s_wide = []() { const char *w = std::getenv("PS2X_WIDESCREEN"); return w && w[0] == '1'; }();
++        const float layoutWidth = s_wide ? srcWidth * (4.0f / 3.0f) : srcWidth; // (16:9) / (4:3)
          const float screenWidth = static_cast<float>(GetScreenWidth());
          const float screenHeight = static_cast<float>(GetScreenHeight());
 -        const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
-+        const float scale = std::min(screenWidth / srcWidth, screenHeight / layoutHeight);
-         const float dstWidth = srcWidth * scale;
+-        const float dstWidth = srcWidth * scale;
 -        const float dstHeight = srcHeight * scale;
++        const float scale = std::min(screenWidth / layoutWidth, screenHeight / layoutHeight);
++        const float dstWidth = layoutWidth * scale;
 +        const float dstHeight = layoutHeight * scale;
          const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
          const Rectangle dstRect{
