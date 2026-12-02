@@ -2268,6 +2268,51 @@ index 0baa4ca..33373f6 100644
      }
  
      bool IopEmulator::hasRpcServer(uint32_t sid) const noexcept
+diff --git a/ps2xIOP/src/emulator/services/iop_module_loader.cpp b/ps2xIOP/src/emulator/services/iop_module_loader.cpp
+index e079455..566ea27 100644
+--- a/ps2xIOP/src/emulator/services/iop_module_loader.cpp
++++ b/ps2xIOP/src/emulator/services/iop_module_loader.cpp
+@@ -2,9 +2,12 @@
+ 
+ #include "../core/iop_memory.h"
+ #include "ps2x/iop/iop_subsystem.h"
++#include "ps2x/iop/iso9660_image.h"
+ 
+ #include <algorithm>
++#include <cctype>
+ #include <cstring>
++#include <fstream>
+ #include <limits>
+ #include <string>
+ 
+@@ -304,7 +307,26 @@ namespace ps2x::iop::detail
+         const std::string_view path = translated.empty() ? guestPath : std::string_view(translated);
+         const uint64_t handle = host.openHostFile(path);
+         if (handle == 0u)
+-            return false;
++        {
++            // Booted from a disc image with no loose copy of the disc on the host: read cdrom0: files from the image.
++            const std::string image = host.hostPath(HostPathKind::CdImage);
++            std::string prefix(guestPath.substr(0, 5));
++            for (char &c : prefix)
++                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++            if (image.empty() || prefix != "cdrom")
++                return false;
++            ps2x::iso9660::Entry entry;
++            if (!ps2x::iso9660::Image::shared().find(image, std::string(guestPath), entry) || entry.directory ||
++                entry.size == 0u || entry.size > kMaxImageSize)
++                return false;
++            std::ifstream file(image, std::ios::binary);
++            if (!file)
++                return false;
++            bytes.resize(entry.size);
++            file.seekg(static_cast<std::streamoff>(entry.lsn) * 2048);
++            file.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(entry.size));
++            return static_cast<size_t>(file.gcount()) == entry.size;
++        }
+ 
+         uint64_t size = 0u;
+         if (!host.hostFileSize(handle, size) || size == 0u || size > kMaxImageSize)
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
 index a95a463..1af5fb1 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
@@ -2815,10 +2860,10 @@ index d0fc95d..7d6d264 100644
                          inst.rd, inst.rt, inst.rt, shuffle_pattern);
                  }
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index 1d95b1f..8bf4ebc 100644
+index 1d95b1f..fc825bc 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
-@@ -384,15 +384,18 @@ add_library(ps2_runtime STATIC
+@@ -384,15 +384,22 @@ add_library(ps2_runtime STATIC
      src/lib/gs/ps2_gs_memory.cpp
      src/lib/gs/gs_frontend.cpp
      src/lib/gs/gs_cpu_backend.cpp
@@ -2828,6 +2873,10 @@ index 1d95b1f..8bf4ebc 100644
      src/lib/ps2_ipu.cpp
      src/lib/ps2_pad.cpp
 +    src/lib/ps2_options_menu.cpp
++    src/lib/ps2_ui.cpp
++    src/lib/ps2_controls.cpp
++    src/lib/ps2_boot_shell.cpp
++    src/lib/ps2_file_dialog.cpp
      src/lib/ps2_rom_device.cpp
      src/lib/ps2_vfs.cpp
      src/lib/ps2_runtime.cpp
@@ -2837,7 +2886,7 @@ index 1d95b1f..8bf4ebc 100644
      src/lib/vu/ps2_vu1_upper.cpp
      src/lib/vu/ps2_vu1_lower.cpp
      src/lib/games_database.cpp
-@@ -452,6 +455,28 @@ elseif(EXISTS "${ROOT_MAIN_CPP}")
+@@ -452,6 +459,28 @@ elseif(EXISTS "${ROOT_MAIN_CPP}")
      list(APPEND RUNNER_SRC_FILES "${ROOT_MAIN_CPP}")
  endif()
  
@@ -2866,7 +2915,7 @@ index 1d95b1f..8bf4ebc 100644
  if(PS2X_IS_ANDROID)
      add_library(ps2EntryRunner SHARED
          ${RUNNER_SRC_FILES}
-@@ -464,7 +489,42 @@ else()
+@@ -464,7 +493,42 @@ else()
      )
  endif()
  
@@ -2910,7 +2959,7 @@ index 1d95b1f..8bf4ebc 100644
      set_target_properties(ps2EntryRunner PROPERTIES
          UNITY_BUILD ON
          UNITY_BUILD_BATCH_SIZE "${PS2X_RUNNER_UNITY_BUILD_BATCH_SIZE}"
-@@ -509,10 +569,32 @@ target_include_directories(ps2_runtime PUBLIC
+@@ -509,10 +573,33 @@ target_include_directories(ps2_runtime PUBLIC
  )
  
  target_link_libraries(ps2_runtime PUBLIC ps2_host_backend ffmpeg ps2_iop)
@@ -2938,7 +2987,8 @@ index 1d95b1f..8bf4ebc 100644
 +
 +if(MSVC)
 +    # Portuguese labels in UTF-8 string literals.
-+    set_source_files_properties(src/lib/ps2_options_menu.cpp PROPERTIES COMPILE_OPTIONS "/utf-8")
++    set_source_files_properties(src/lib/ps2_options_menu.cpp src/lib/ps2_controls.cpp src/lib/ps2_boot_shell.cpp
++        src/lib/ps2_ui.cpp PROPERTIES COMPILE_OPTIONS "/utf-8")
 +endif()
  
  if(PS2X_ENABLE_DEBUG_UI AND NOT PS2X_IS_VITA AND NOT PS2X_IS_ANDROID)
@@ -2965,19 +3015,114 @@ index ba22f9b..6c2b214 100644
                      /OPT:REF # remove unreferenced
                      /OPT:ICF # fold identical COMDATs
                  >
+diff --git a/ps2xRuntime/include/ps2_boot_shell.h b/ps2xRuntime/include/ps2_boot_shell.h
+new file mode 100644
+index 0000000..a6e62a5
+--- /dev/null
++++ b/ps2xRuntime/include/ps2_boot_shell.h
+@@ -0,0 +1,24 @@
++#ifndef PS2_BOOT_SHELL_H
++#define PS2_BOOT_SHELL_H
++
++#include <string>
++
++class PS2Runtime;
++
++// The screen the program opens on, in the manner of the PS2's own menus: a disc browser (find or pick a disc image,
++// see whether this executable runs it, start it), the system configuration (options and controls) and quit.
++namespace BootShell
++{
++    struct Start
++    {
++        std::string discPath; // the disc image to mount (UTF-8)
++        std::string elfPath;  // the game's boot executable, extracted from the disc (UTF-8)
++        std::string title;    // for the window title
++    };
++
++    // Runs in the runtime's window (after PS2Runtime::initialize) until a game is started (true) or the window is
++    // closed / "Sair" chosen (false).
++    bool run(PS2Runtime &runtime, Start &start);
++}
++
++#endif
+diff --git a/ps2xRuntime/include/ps2_controls.h b/ps2xRuntime/include/ps2_controls.h
+new file mode 100644
+index 0000000..089b045
+--- /dev/null
++++ b/ps2xRuntime/include/ps2_controls.h
+@@ -0,0 +1,38 @@
++#ifndef PS2_CONTROLS_H
++#define PS2_CONTROLS_H
++
++#include <iosfwd>
++#include <string>
++
++// Keyboard and gamepad bindings for the emulated DualShock 2, editable in the options menu ("Controles").
++namespace Controls
++{
++    enum Input
++    {
++        kCross, kCircle, kSquare, kTriangle,
++        kL1, kR1, kL2, kR2, kL3, kR3,
++        kStart, kSelect,
++        kDpadUp, kDpadDown, kDpadLeft, kDpadRight,
++        kLeftUp, kLeftDown, kLeftLeft, kLeftRight,
++        kRightUp, kRightDown, kRightLeft, kRightRight,
++        kInputCount
++    };
++
++    // Pad thread: whether an input's key or gamepad button is held (sticks: keys only; the gamepad's sticks are read
++    // as axes by the pad).
++    bool held(Input input, bool useGamepad);
++
++    void resetDefaults();
++    // Settings file: one "ctl_<name>=<key1>,<key2>,<pad button>" line per input.
++    void writeIni(std::ostream &out);
++    bool readIni(const std::string &key, const std::string &value);
++
++    // The controls page, inside the options menu (window thread).
++    void openPage();
++    bool pageOpen();
++    // Returns true while the page consumes input; closing it returns to the options list.
++    void updatePage();
++    void drawPage(float alpha, float time);
++}
++
++#endif
+diff --git a/ps2xRuntime/include/ps2_file_dialog.h b/ps2xRuntime/include/ps2_file_dialog.h
+new file mode 100644
+index 0000000..21cf413
+--- /dev/null
++++ b/ps2xRuntime/include/ps2_file_dialog.h
+@@ -0,0 +1,12 @@
++#ifndef PS2_FILE_DIALOG_H
++#define PS2_FILE_DIALOG_H
++
++#include <string>
++
++namespace FileDialog
++{
++    // System "open file" dialog for a disc image (.iso/.bin). UTF-8 path, or empty if cancelled or unavailable.
++    std::string openDiscImage(const std::string &startFolder);
++}
++
++#endif
 diff --git a/ps2xRuntime/include/ps2_options_menu.h b/ps2xRuntime/include/ps2_options_menu.h
 new file mode 100644
-index 0000000..49d8db4
+index 0000000..1441981
 --- /dev/null
 +++ b/ps2xRuntime/include/ps2_options_menu.h
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,45 @@
 +#ifndef PS2_OPTIONS_MENU_H
 +#define PS2_OPTIONS_MENU_H
++
++#include <string>
 +
 +class PS2Runtime;
 +
 +// Host options menu (F2 or the gamepad's middle button), drawn over the game in the look of the PS2 system
-+// configuration screen. Settings persist in ps2x_settings.ini next to the executable.
++// configuration screen; also the "Configuração do Sistema" of the boot shell. Settings persist in
++// ps2x_settings.ini next to the executable.
 +namespace OptionsMenu
 +{
 +    // Before the runtime reads its PS2X_* variables: the settings that only apply at startup become environment
@@ -2985,17 +3130,28 @@ index 0000000..49d8db4
 +    void loadSettingsIntoEnvironment();
 +    // After the window exists: loads the font and applies the settings that work live.
 +    void initialize();
-+    // Once per host frame, before drawing: opens/closes the menu and handles its input.
++    // Once per host frame while the game runs, before drawing: opens/closes the menu and handles its input.
 +    void update(PS2Runtime &runtime);
-+    // Once per host frame, last thing before EndDrawing.
++    // Once per host frame while the game runs, last thing before EndDrawing.
 +    void draw(PS2Runtime &runtime);
 +
-+    // Read from the game thread (pad) and the window thread.
++    // Boot shell (no game running yet): open the menu, then update/draw it each frame until shellUpdate() returns
++    // false (closed); leaveShell() once the game starts.
++    void openInShell();
++    bool shellUpdate();
++    void shellDraw();
++    void leaveShell();
++    std::string lastDisc();
++    void setLastDisc(const std::string &path);
++
++    // Read from the game thread (pad, scheduler) and the window thread.
 +    bool blocksGameInput();
 +    // True while the menu is open: the EE scheduler holds the game (and the IOP it drives) at the next vblank.
 +    bool gamePaused();
-+    bool keyboardMovesLeftStick();
++    // The TV type the game was told at boot (16:9 output stretch).
++    bool widescreenEnabled();
 +    bool upscaleEnabled();
++    bool antiAliasEnabled();
 +    float sharpnessStops();
 +    // The debug panel (F1) polls this each frame: true once after the menu's setting for it changed.
 +    bool takeDebugPanelRequest(bool &visible);
@@ -3042,6 +3198,46 @@ index 65be538..29b8ce4 100644
  #define FPU_CVT_L_S(a) ((int64_t)(float)(a))
  #define FPU_C_F_S(a, b) (0)
  #define FPU_C_UN_S(a, b) (isnan((float)(a)) || isnan((float)(b)))
+diff --git a/ps2xRuntime/include/ps2_ui.h b/ps2xRuntime/include/ps2_ui.h
+new file mode 100644
+index 0000000..9733ff9
+--- /dev/null
++++ b/ps2xRuntime/include/ps2_ui.h
+@@ -0,0 +1,34 @@
++#ifndef PS2_UI_H
++#define PS2_UI_H
++
++#include "raylib.h"
++
++// Drawing helpers shared by the host screens (boot shell, system configuration, controls), in the look of the
++// PS2 system menus: deep blue night, drifting light, glowing white selection.
++namespace Ps2Ui
++{
++    extern const Color kText;
++    extern const Color kTextDim;
++    extern const Color kAccent;
++    extern const Color kWarn;
++
++    void loadFont(); // after the window exists
++    Color withAlpha(Color c, float a);
++    Vector2 measure(const char *text, float size);
++    void text(const char *t, float x, float y, float size, Color c);
++    void glowText(const char *t, float x, float y, float size, Color c, float glow);
++    // Full-screen backdrop with ambient light; opacity 0..1 (below 1 the game shows through).
++    void backdrop(float opacity, float time);
++    // Title with subtitle and underline at the top left; returns the y below it.
++    float title(const char *title, const char *subtitle, float alpha);
++    // Highlight bar of the selected row.
++    void selection(float x, float y, float w, float h, float alpha, float time);
++    void arrowLeft(float x, float cy, float s, Color c);
++    void arrowRight(float x, float cy, float s, Color c);
++    // Bottom guide: cross = confirm, circle = back, then free text.
++    void buttonGuide(const char *confirm, const char *back, const char *extra, float alpha);
++    // Units for the current window height (1 at 1080 lines).
++    float unit();
++}
++
++#endif
 diff --git a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
 index f7274a9..119cd94 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
@@ -3090,10 +3286,10 @@ index f7274a9..119cd94 100644
          std::atomic<uint32_t> next{0u};
 diff --git a/ps2xRuntime/include/runtime/gs/gs_gpu_backend.h b/ps2xRuntime/include/runtime/gs/gs_gpu_backend.h
 new file mode 100644
-index 0000000..542b78e
+index 0000000..ca81d9a
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/gs/gs_gpu_backend.h
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,52 @@
 +#pragma once
 +
 +#include "runtime/gs/gs_backend.h"
@@ -3113,6 +3309,13 @@ index 0000000..542b78e
 +bool GSGpuBackendHighResolution();
 +// Changes the super-sampling rate while the game runs (options menu); 4 and up scan out at double resolution.
 +void GSGpuBackendSetSsaa(uint32_t rate);
++// Render targets the game later samples as textures (minimap, HUD layers, effects) keep their super-samples.
++void GSGpuBackendSetSsaaTextures(bool on);
++// Forces bilinear texture filtering (TEX1 rewritten), as PCSX2's "Bilinear (Forced)".
++void GSGpuBackendSetForcedBilinear(bool on);
++// paraLLEl-GS image hacks: backbuffer promotion (scan out the source of the game's final blit, keeping its samples)
++// and LOD0 textures (no mipmaps: sharper distant textures).
++void GSGpuBackendSetHacks(bool backbufferPromotion, bool lod0Textures);
 +
 +// Direct presentation (PS2X_GS_SHARE=0 turns it off): instead of reading the scanout back to the CPU each frame,
 +// Present copies it into an image that the window's OpenGL context imports (Vulkan external memory + semaphores,
@@ -5073,10 +5276,10 @@ index 9281d5f..e1dc0db 100644
          m_backend->WriteVram(psm, base, bw, x, y, value);
 diff --git a/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp
 new file mode 100644
-index 0000000..3a4f124
+index 0000000..679cc4b
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp
-@@ -0,0 +1,879 @@
+@@ -0,0 +1,1050 @@
 +#include "runtime/gs/gs_gpu_backend.h"
 +
 +#include <atomic>
@@ -5100,6 +5303,21 @@ index 0000000..3a4f124
 +            if (n >= static_cast<long>(r))
 +                return r;
 +        return 1u;
++    }
++
++    // Render targets the game samples as textures keep their samples too (PS2X_GS_SSAA_TEXTURES at startup, then
++    // GSGpuBackendSetSsaaTextures).
++    std::atomic<int> s_ssTextures{-1};
++    bool ssaaTexturesSetting()
++    {
++        int v = s_ssTextures.load(std::memory_order_relaxed);
++        if (v < 0)
++        {
++            const char *e = std::getenv("PS2X_GS_SSAA_TEXTURES");
++            v = (e && e[0] == '1') ? 1 : 0;
++            s_ssTextures.store(v, std::memory_order_relaxed);
++        }
++        return v != 0;
 +    }
 +
 +    // Current rate: PS2X_GS_SSAA at startup, then whatever the options menu sets (GSGpuBackendSetSsaa).
@@ -5165,6 +5383,7 @@ index 0000000..3a4f124
 +    void(APIENTRY *BindTexture)(GLenum, GLuint) = nullptr;
 +    void(APIENTRY *TexParameteri)(GLenum, GLenum, GLint) = nullptr;
 +    void(APIENTRY *Flush)() = nullptr;
++    void(APIENTRY *Finish)() = nullptr;
 +    void(APIENTRY *GetTexImage)(GLenum, GLint, GLenum, GLenum, void *) = nullptr;
 +    const unsigned char *(APIENTRY *GetString)(GLenum) = nullptr;
 +    void(APIENTRY *GetUnsignedBytev)(GLenum, unsigned char *) = nullptr;
@@ -5207,6 +5426,7 @@ index 0000000..3a4f124
 +        ok &= get(BindTexture, "glBindTexture");
 +        ok &= get(TexParameteri, "glTexParameteri");
 +        ok &= get(Flush, "glFlush");
++        ok &= get(Finish, "glFinish");
 +        ok &= get(GetTexImage, "glGetTexImage");
 +        ok &= get(GetString, "glGetString");
 +        get(GetUnsignedBytev, "glGetUnsignedBytevEXT");
@@ -5231,6 +5451,78 @@ index 0000000..3a4f124
 +
 +namespace
 +{
++    // Forced bilinear texture filtering (PS2X_GS_BILINEAR, options menu): TEX1 MMAG/MMIN rewritten to their linear
++    // forms, like PCSX2's "Bilinear (Forced)". Point-sampled HUD/map textures otherwise show their texel staircase
++    // once the frame is rendered at double resolution.
++    std::atomic<int> s_forceBilinear{-1};
++    bool forceBilinearSetting()
++    {
++        int v = s_forceBilinear.load(std::memory_order_relaxed);
++        if (v < 0)
++        {
++            const char *e = std::getenv("PS2X_GS_BILINEAR");
++            v = (e && e[0] == '1') ? 1 : 0;
++            s_forceBilinear.store(v, std::memory_order_relaxed);
++        }
++        return v != 0;
++    }
++
++    std::atomic<uint64_t> s_tex1Writes{0}, s_tex1Nearest{0};
++    uint64_t linearTex1(uint64_t tex1)
++    {
++        s_tex1Writes.fetch_add(1, std::memory_order_relaxed);
++        if (((tex1 >> 5) & 1u) == 0u)
++            s_tex1Nearest.fetch_add(1, std::memory_order_relaxed);
++        // MMAG bit 5: 1 = linear. MMIN bits 6-8: nearest -> linear, nearest-mip -> linear-mip.
++        static const uint64_t kMin[8] = {1, 1, 4, 5, 4, 5, 6, 7};
++        const uint64_t mmin = (tex1 >> 6) & 7u;
++        return (tex1 & ~(uint64_t{0xF} << 5)) | (uint64_t{1} << 5) | (kMin[mmin] << 6);
++    }
++
++    // Rewrites the TEX1_1/TEX1_2 writes of a GIF packet (A+D in PACKED mode, the only way to reach them).
++    void forceBilinearInPacket(uint8_t *data, uint32_t sizeBytes)
++    {
++        uint32_t pos = 0;
++        while (pos + 16u <= sizeBytes)
++        {
++            uint64_t lo, hi;
++            std::memcpy(&lo, data + pos, 8);
++            std::memcpy(&hi, data + pos + 8, 8);
++            pos += 16u;
++            const uint32_t nloop = static_cast<uint32_t>(lo & 0x7FFFu);
++            const uint32_t flg = static_cast<uint32_t>((lo >> 58) & 3u);
++            uint32_t nreg = static_cast<uint32_t>((lo >> 60) & 0xFu);
++            if (nreg == 0u)
++                nreg = 16u;
++            if (flg == 0u) // PACKED
++            {
++                for (uint32_t loop = 0; loop < nloop; ++loop)
++                    for (uint32_t r = 0; r < nreg; ++r)
++                    {
++                        if (pos + 16u > sizeBytes)
++                            return;
++                        const uint32_t desc = static_cast<uint32_t>((hi >> (4u * r)) & 0xFu);
++                        if (desc == 0xEu)
++                        {
++                            const uint8_t addr = data[pos + 8];
++                            if (addr == 0x14u || addr == 0x15u)
++                            {
++                                uint64_t v;
++                                std::memcpy(&v, data + pos, 8);
++                                v = linearTex1(v);
++                                std::memcpy(data + pos, &v, 8);
++                            }
++                        }
++                        pos += 16u;
++                    }
++            }
++            else if (flg == 1u) // REGLIST: 64-bit entries, padded to a qword
++                pos += ((nloop * nreg + 1u) / 2u) * 16u;
++            else // IMAGE (and the disabled mode): nloop qwords
++                pos += nloop * 16u;
++        }
++    }
++
 +    template <typename Bits>
 +    void setPriv(Bits &bits, uint64_t value)
 +    {
@@ -5280,7 +5572,7 @@ index 0000000..3a4f124
 +            // The options menu changes the rate while the game runs (~78 MB of VRAM for every sample count).
 +            options.dynamic_super_sampling = true;
 +            // PS2X_GS_SSAA_TEXTURES=1: textures rendered by the game (render targets) keep their samples too.
-+            options.super_sampled_textures = std::getenv("PS2X_GS_SSAA_TEXTURES") != nullptr;
++            options.super_sampled_textures = ssaaTexturesSetting();
 +            if (!m_iface.init(&m_device, options))
 +            {
 +                std::fprintf(stderr, "[gs-gpu] paraLLEl-GS init failed\n");
@@ -5553,14 +5845,25 @@ index 0000000..3a4f124
 +        }
 +
 +    public:
++        void setHacks(bool promotion, bool lod0)
++        {
++            drainQueue();
++            std::lock_guard<std::mutex> lock(m_mutex);
++            ParallelGS::Hacks hacks = {};
++            hacks.backbuffer_promotion = promotion;
++            hacks.disable_mipmaps = lod0;
++            m_iface.set_hacks(hacks);
++            std::fprintf(stderr, "[gs-gpu] hacks: backbuffer promotion %s, LOD0 textures %s\n", promotion ? "on" : "off", lod0 ? "on" : "off");
++        }
++
 +        void setSuperSampling(uint32_t rate)
 +        {
 +            drainQueue();
 +            std::lock_guard<std::mutex> lock(m_mutex);
 +            m_iface.flush();
-+            m_iface.set_super_sampling_rate(static_cast<ParallelGS::SuperSampling>(rate), true,
-+                                            std::getenv("PS2X_GS_SSAA_TEXTURES") != nullptr);
-+            std::fprintf(stderr, "[gs-gpu] SSAA x%u%s\n", rate, rate >= 4u ? ", double-resolution scanout" : "");
++            m_iface.set_super_sampling_rate(static_cast<ParallelGS::SuperSampling>(rate), true, ssaaTexturesSetting());
++            std::fprintf(stderr, "[gs-gpu] SSAA x%u%s%s\n", rate, rate >= 4u ? ", double-resolution scanout" : "",
++                         ssaaTexturesSetting() ? ", super-sampled textures" : "");
 +        }
 +
 +        // ---- Direct presentation (window thread only) ----
@@ -5690,14 +5993,26 @@ index 0000000..3a4f124
 +
 +        void releaseAfterDraw()
 +        {
++            // One release per Vulkan copy, made just before it (shareScanout): a semaphore per host frame piled up
++            // waits that only the next copy consumes (unbounded while the game is paused), until creating one failed.
++            m_drawnSinceRelease = m_glTexture != 0u;
++        }
++
++    private:
 +#if defined(_WIN32)
++        // GL signals once its reads of the shared image are done; the next Vulkan submission waits for it. Window
++        // thread, m_mutex held. Without a semaphore (creation failed), GL finishes its reads before returning.
++        void releaseGlReads()
++        {
 +            using namespace GlShareApi;
-+            if (!m_glTexture)
-+                return;
-+            std::lock_guard<std::mutex> lock(m_mutex);
-+            // GL signals once its reads are done; the next Vulkan copy into the image waits for it.
 +            auto done = m_device.request_semaphore_external(VK_SEMAPHORE_TYPE_BINARY,
 +                                                            Vulkan::ExternalHandle::get_opaque_semaphore_handle_type());
++            if (!done)
++            {
++                noteSemaphoreFailure();
++                Finish();
++                return;
++            }
 +            done->signal_external();
 +            auto exported = done->export_to_handle();
 +            GLuint sem = 0;
@@ -5709,14 +6024,25 @@ index 0000000..3a4f124
 +            Flush();
 +            m_device.add_wait_semaphore(Vulkan::CommandBuffer::Type::Generic, std::move(done), VK_PIPELINE_STAGE_2_COPY_BIT, true);
 +            DeleteSemaphores(1, &sem);
-+#endif
 +        }
 +
-+    private:
-+        // Copies the scanout into the shared image and exports a semaphore GL waits on. Called with m_mutex held.
++        void noteSemaphoreFailure()
++        {
++            if ((m_semaphoreFailures++ % 600u) == 0u)
++                std::fprintf(stderr, "[gs-share] external semaphore unavailable (%llu so far); synchronizing directly\n",
++                             static_cast<unsigned long long>(m_semaphoreFailures));
++        }
++#endif
++
++        // Copies the scanout into the shared image and exports a semaphore GL waits on. Window thread, m_mutex held.
 +        void shareScanout(const Vulkan::Image &scanout, uint32_t width, uint32_t height)
 +        {
 +#if defined(_WIN32)
++            if (m_drawnSinceRelease)
++            {
++                releaseGlReads();
++                m_drawnSinceRelease = false;
++            }
 +            // One image for the whole run, sized for the largest regular scanout (double resolution, which the menu
 +            // can switch to at any time): GL re-imports after a size change failed with GL_OUT_OF_MEMORY on NVIDIA,
 +            // so frames are copied into its top-left corner instead.
@@ -5758,10 +6084,20 @@ index 0000000..3a4f124
 +            m_device.submit(cmd);
 +            auto ready = m_device.request_semaphore_external(VK_SEMAPHORE_TYPE_BINARY,
 +                                                             Vulkan::ExternalHandle::get_opaque_semaphore_handle_type());
-+            m_device.submit_empty(Vulkan::CommandBuffer::Type::Generic, nullptr, ready.get());
 +            if (m_readyHandle)
 +                CloseHandle(m_readyHandle);
-+            m_readyHandle = ready->export_to_handle().handle;
++            m_readyHandle = nullptr;
++            if (ready)
++            {
++                m_device.submit_empty(Vulkan::CommandBuffer::Type::Generic, nullptr, ready.get());
++                m_readyHandle = ready->export_to_handle().handle;
++            }
++            else
++            {
++                // No semaphore for GL to wait on: finish the copy here instead.
++                noteSemaphoreFailure();
++                m_device.wait_idle();
++            }
 +            m_sharedPending = true;
 +#else
 +            (void)scanout; (void)width; (void)height;
@@ -5770,6 +6106,8 @@ index 0000000..3a4f124
 +
 +        bool m_sharing = false;
 +        bool m_sharedPending = false;
++        bool m_drawnSinceRelease = false;
++        uint64_t m_semaphoreFailures = 0;
 +        Vulkan::ImageHandle m_shared;
 +        uint32_t m_sharedWidth = 0, m_sharedHeight = 0;             // this frame's image, in the top-left corner
 +        uint32_t m_sharedImageWidth = 0, m_sharedImageHeight = 0;   // the shared image
@@ -5785,14 +6123,24 @@ index 0000000..3a4f124
 +
 +        void applyGifPacket(const uint8_t *data, uint32_t sizeBytes)
 +        {
++            if (forceBilinearSetting())
++            {
++                m_patched.assign(data, data + sizeBytes);
++                forceBilinearInPacket(m_patched.data(), sizeBytes);
++                data = m_patched.data();
++            }
 +            // Packets arrive whole (the arbiter cuts at EOP), so one path's tag state serves all of them.
 +            m_iface.gif_transfer(0, data, sizeBytes);
 +            ++m_packets;
 +            m_packetBytes += sizeBytes;
 +        }
 +
++        std::vector<uint8_t> m_patched; // packet copy for forced bilinear (feeder/applying thread only)
++
 +        void applyRegisterWrite(uint8_t reg, uint64_t value)
 +        {
++            if ((reg == 0x14u || reg == 0x15u) && forceBilinearSetting())
++                value = linearTex1(value);
 +            m_iface.write_register(static_cast<ParallelGS::RegisterAddr>(reg), value);
 +            ++m_regWrites;
 +        }
@@ -5912,6 +6260,29 @@ index 0000000..3a4f124
 +    return backend;
 +}
 +
++void GSGpuBackendSetHacks(bool backbufferPromotion, bool lod0Textures)
++{
++    if (s_backend)
++        s_backend->setHacks(backbufferPromotion, lod0Textures);
++}
++
++void GSGpuBackendSetForcedBilinear(bool on)
++{
++    s_forceBilinear.store(on ? 1 : 0, std::memory_order_relaxed);
++    std::fprintf(stderr, "[gs-gpu] TEX1 writes so far %llu (nearest magnification %llu)\n",
++                 static_cast<unsigned long long>(s_tex1Writes.load()), static_cast<unsigned long long>(s_tex1Nearest.load()));
++    std::fprintf(stderr, "[gs-gpu] forced bilinear %s\n", on ? "on" : "off");
++}
++
++void GSGpuBackendSetSsaaTextures(bool on)
++{
++    if (on == ssaaTexturesSetting())
++        return;
++    s_ssTextures.store(on ? 1 : 0, std::memory_order_relaxed);
++    if (s_backend)
++        s_backend->setSuperSampling(ssaaSetting());
++}
++
 +void GSGpuBackendSetSsaa(uint32_t rate)
 +{
 +    rate = normalizeSsaa(static_cast<long>(rate));
@@ -5951,6 +6322,9 @@ index 0000000..3a4f124
 +}
 +
 +void GSGpuBackendSetSsaa(uint32_t) {}
++void GSGpuBackendSetHacks(bool, bool) {}
++void GSGpuBackendSetSsaaTextures(bool) {}
++void GSGpuBackendSetForcedBilinear(bool) {}
 +bool GSGpuShareInit() { return false; }
 +bool GSGpuShareTakeFrame(uint32_t &, uint32_t &, uint32_t &, uint32_t &, uint32_t &) { return false; }
 +void GSGpuShareReleaseAfterDraw() {}
@@ -6182,6 +6556,947 @@ index e6282b5..3c5066a 100644
  };
  
  // Counters of the active host audio ring for the perf log: callbacks that found it empty, and frames
+diff --git a/ps2xRuntime/src/lib/ps2_boot_shell.cpp b/ps2xRuntime/src/lib/ps2_boot_shell.cpp
+new file mode 100644
+index 0000000..c82d5d2
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_boot_shell.cpp
+@@ -0,0 +1,541 @@
++#include "ps2_boot_shell.h"
++#include "games_database.h"
++#include "ps2_controls.h"
++#include "ps2_file_dialog.h"
++#include "ps2_options_menu.h"
++#include "ps2_runtime.h"
++#include "ps2_ui.h"
++#include "ps2x/iop/iso9660_image.h"
++#include "raylib.h"
++#include "rlgl.h"
++
++#include <algorithm>
++#include <cctype>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <ctime>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <vector>
++
++namespace BootShell
++{
++    namespace
++    {
++        using namespace Ps2Ui;
++        namespace fs = std::filesystem;
++
++        fs::path fromUtf8(const std::string &s)
++        {
++            return fs::path(std::u8string(s.begin(), s.end()));
++        }
++
++        std::string toUtf8(const fs::path &p)
++        {
++            const std::u8string u = p.u8string();
++            return std::string(u.begin(), u.end());
++        }
++
++        struct Disc
++        {
++            std::string path;  // UTF-8
++            std::string id;    // e.g. SLUS_212.69
++            std::string title; // from the game database, or the file name
++            bool supported = false;
++            std::string status;
++        };
++
++        bool readFromImage(const fs::path &image, const ps2x::iso9660::Entry &entry, std::vector<uint8_t> &out)
++        {
++            std::ifstream file(image, std::ios::binary);
++            if (!file)
++                return false;
++            out.resize(entry.size);
++            file.seekg(static_cast<std::streamoff>(entry.lsn) * 2048);
++            file.read(reinterpret_cast<char *>(out.data()), static_cast<std::streamsize>(entry.size));
++            return static_cast<size_t>(file.gcount()) == entry.size;
++        }
++
++        std::string gameIdForDatabase(std::string id)
++        {
++            const size_t underscore = id.find('_');
++            if (underscore != std::string::npos)
++                id[underscore] = '-';
++            const size_t dot = id.find('.');
++            if (dot != std::string::npos)
++                id.erase(dot, 1);
++            for (char &c : id)
++                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
++            return id;
++        }
++
++        // Reads SYSTEM.CNF's BOOT2 line and checks the boot executable against what this program was recompiled
++        // from (its entry point has a recompiled function).
++        Disc identify(PS2Runtime &runtime, const fs::path &image, std::vector<uint8_t> *elfOut = nullptr)
++        {
++            Disc d;
++            d.path = toUtf8(image);
++            d.title = toUtf8(image.stem());
++            ps2x::iso9660::Image iso;
++            ps2x::iso9660::Entry cnf;
++            std::vector<uint8_t> bytes;
++            if (!iso.find(image, "SYSTEM.CNF", cnf) || !readFromImage(image, cnf, bytes))
++            {
++                d.status = "Não parece um disco de PS2";
++                return d;
++            }
++            const std::string text(bytes.begin(), bytes.end());
++            const size_t boot = text.find("BOOT2");
++            const size_t colon = boot == std::string::npos ? std::string::npos : text.find(":\\", boot);
++            if (colon == std::string::npos)
++            {
++                d.status = "Disco sem jogo de PS2 (BOOT2)";
++                return d;
++            }
++            size_t end = text.find_first_of(";\r\n", colon + 2);
++            d.id = text.substr(colon + 2, end == std::string::npos ? std::string::npos : end - colon - 2);
++            if (const char *name = getGameName(gameIdForDatabase(d.id)))
++                d.title = name;
++            ps2x::iso9660::Entry elf;
++            std::vector<uint8_t> elfBytes;
++            if (!iso.find(image, d.id, elf) || !readFromImage(image, elf, elfBytes) || elfBytes.size() < 0x20 ||
++                std::memcmp(elfBytes.data(), "\x7F" "ELF", 4) != 0)
++            {
++                d.status = "Executável do jogo não encontrado no disco";
++                return d;
++            }
++            uint32_t entry = 0;
++            std::memcpy(&entry, elfBytes.data() + 0x18, 4);
++            d.supported = runtime.hasFunction(entry);
++            d.status = d.supported ? "Pronto para jogar" : "Outro jogo: este programa foi recompilado de outro disco";
++            if (elfOut)
++                *elfOut = std::move(elfBytes);
++            return d;
++        }
++
++        std::vector<Disc> scan(PS2Runtime &runtime, const std::vector<std::string> &extra)
++        {
++            std::vector<fs::path> files;
++            const auto addFile = [&](const fs::path &p)
++            {
++                std::error_code ec;
++                if (p.empty() || !fs::is_regular_file(p, ec))
++                    return;
++                const fs::path canon = fs::weakly_canonical(p, ec);
++                if (std::find(files.begin(), files.end(), canon) == files.end())
++                    files.push_back(canon);
++            };
++            std::vector<fs::path> folders;
++            const fs::path exeDir = fromUtf8(GetApplicationDirectory());
++            folders.push_back(exeDir);
++            folders.push_back(exeDir / "jogos");
++            for (const std::string &e : extra)
++            {
++                if (e.empty())
++                    continue;
++                addFile(fromUtf8(e));
++                folders.push_back(fromUtf8(e).parent_path());
++            }
++            for (const fs::path &folder : folders)
++            {
++                std::error_code ec;
++                for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
++                {
++                    std::string ext = toUtf8(it->path().extension());
++                    for (char &c : ext)
++                        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++                    if (ext == ".iso" || ext == ".bin")
++                        addFile(it->path());
++                }
++            }
++            std::vector<Disc> discs;
++            for (const fs::path &f : files)
++                discs.push_back(identify(runtime, f));
++            std::stable_sort(discs.begin(), discs.end(), [](const Disc &a, const Disc &b) { return a.supported && !b.supported; });
++            return discs;
++        }
++
++        enum class Screen
++        {
++            Home,
++            Browser,
++            DiscInfo,
++            Config
++        };
++
++        constexpr int kPad = 0;
++        bool padPressed(int button)
++        {
++            return IsGamepadAvailable(kPad) && IsGamepadButtonPressed(kPad, button);
++        }
++
++        // Scripted input for unattended test runs: PS2X_SHELL_AUTO=<s>:<action>,... with up, down, left, right, ok,
++        // back, controls (opens the controls page), shot=<file.png>.
++        struct Auto
++        {
++            double at;
++            std::string action;
++        };
++
++        std::vector<Auto> loadAuto()
++        {
++            std::vector<Auto> out;
++            const char *v = std::getenv("PS2X_SHELL_AUTO");
++            if (!v)
++                return out;
++            std::string all(v);
++            size_t pos = 0;
++            while (pos < all.size())
++            {
++                const size_t end = std::min(all.find(',', pos), all.size());
++                const std::string item = all.substr(pos, end - pos);
++                const size_t colon = item.find(':');
++                if (colon != std::string::npos)
++                    out.push_back({std::atof(item.c_str()), item.substr(colon + 1)});
++                pos = end + 1;
++            }
++            return out;
++        }
++
++        void drawDisc(float cx, float cy, float r, bool supported, bool selected, float time, float a)
++        {
++            // A disc seen from above: silver gradient rings, a moving sheen and the centre hole.
++            const Color edge = supported ? Color{170, 190, 230, 255} : Color{120, 120, 135, 255};
++            DrawCircleV(Vector2{cx, cy}, r, withAlpha(Color{30, 36, 60, 255}, a));
++            for (int i = 0; i < 6; ++i)
++            {
++                const float rr = r * (1.0f - static_cast<float>(i) * 0.1f);
++                DrawCircleLinesV(Vector2{cx, cy}, rr, withAlpha(edge, (0.25f + 0.1f * static_cast<float>(i)) * a));
++            }
++            const float sheen = time * (selected ? 1.2f : 0.3f);
++            DrawCircleSector(Vector2{cx, cy}, r * 0.95f, sheen * 57.3f, sheen * 57.3f + 35.0f, 12,
++                             withAlpha(Color{200, 220, 255, 255}, 0.18f * a));
++            DrawCircleSector(Vector2{cx, cy}, r * 0.95f, sheen * 57.3f + 180.0f, sheen * 57.3f + 215.0f, 12,
++                             withAlpha(Color{200, 220, 255, 255}, 0.12f * a));
++            DrawCircleV(Vector2{cx, cy}, r * 0.22f, withAlpha(Color{8, 12, 30, 255}, a));
++            DrawCircleLinesV(Vector2{cx, cy}, r * 0.22f, withAlpha(edge, 0.8f * a));
++            if (selected)
++                DrawCircleLinesV(Vector2{cx, cy}, r + 6.0f, withAlpha(kAccent, (0.6f + 0.4f * std::sin(time * 3.0f)) * a));
++        }
++
++        void drawFolder(float cx, float cy, float r, bool selected, float time, float a)
++        {
++            const Color c = withAlpha(selected ? kText : kTextDim, a);
++            const Rectangle body{cx - r, cy - r * 0.55f, r * 2.0f, r * 1.4f};
++            DrawRectangleRoundedLinesEx(body, 0.12f, 6, 2.0f, c);
++            DrawRectangleRoundedLinesEx(Rectangle{cx - r, cy - r * 0.8f, r * 0.8f, r * 0.35f}, 0.3f, 6, 2.0f, c);
++            DrawLineEx(Vector2{cx - r * 0.3f, cy + r * 0.15f}, Vector2{cx + r * 0.3f, cy + r * 0.15f}, 3.0f, c);
++            DrawLineEx(Vector2{cx, cy - r * 0.15f}, Vector2{cx, cy + r * 0.45f}, 3.0f, c);
++            if (selected)
++                DrawCircleLinesV(Vector2{cx, cy}, r * 1.35f, withAlpha(kAccent, (0.6f + 0.4f * std::sin(time * 3.0f)) * a));
++        }
++
++        std::string shortened(const std::string &s, size_t max)
++        {
++            return s.size() <= max ? s : "..." + s.substr(s.size() - (max - 3));
++        }
++    }
++
++    bool run(PS2Runtime &runtime, Start &start)
++    {
++        loadFont();
++        SetWindowTitle("PS2-Recomp");
++        Screen screen = Screen::Home;
++        int homeSel = 0;
++        int browserSel = 0;
++        int infoSel = 0;
++        float time = 0.0f;
++        float fade = 0.0f;
++        std::vector<Disc> discs;
++        bool scanned = false;
++        std::vector<std::string> extra = {OptionsMenu::lastDisc()};
++        if (const char *env = std::getenv("PS2X_CD_IMAGE"))
++            extra.push_back(env);
++        std::vector<Auto> autoSteps = loadAuto();
++        std::string pendingShot;
++        bool starting = false;
++        float startFade = 0.0f;
++
++        while (!WindowShouldClose())
++        {
++            const float dt = GetFrameTime();
++            time += dt;
++            fade = std::min(1.0f, fade + dt * 2.0f);
++
++            // ---- input (keys, gamepad, test script) ----
++            const auto rep = [](int key) { return IsKeyPressed(key) || IsKeyPressedRepeat(key); };
++            bool up = rep(KEY_UP) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_UP);
++            bool down = rep(KEY_DOWN) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_DOWN);
++            bool left = rep(KEY_LEFT) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_LEFT);
++            bool right = rep(KEY_RIGHT) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_RIGHT);
++            bool ok = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_X) || padPressed(GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
++            bool back = IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE) || padPressed(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT);
++            while (!autoSteps.empty() && GetTime() >= autoSteps.front().at)
++            {
++                const std::string act = autoSteps.front().action;
++                autoSteps.erase(autoSteps.begin());
++                if (act == "up") up = true;
++                else if (act == "down") down = true;
++                else if (act == "left") left = true;
++                else if (act == "right") right = true;
++                else if (act == "ok") ok = true;
++                else if (act == "back") back = true;
++                else if (act == "controls") Controls::openPage();
++                else if (act.rfind("shot=", 0) == 0) pendingShot = act.substr(5);
++                std::fprintf(stderr, "[shell-auto] %s\n", act.c_str());
++            }
++            if (IsKeyPressed(KEY_F11) && screen != Screen::Config)
++                ToggleBorderlessWindowed();
++
++            if (!starting)
++            {
++                switch (screen)
++                {
++                case Screen::Home:
++                    if (up) homeSel = (homeSel + 2) % 3;
++                    if (down) homeSel = (homeSel + 1) % 3;
++                    if (ok)
++                    {
++                        if (homeSel == 0)
++                        {
++                            if (!scanned)
++                            {
++                                discs = scan(runtime, extra);
++                                scanned = true;
++                            }
++                            browserSel = 0;
++                            screen = Screen::Browser;
++                        }
++                        else if (homeSel == 1)
++                        {
++                            OptionsMenu::openInShell();
++                            screen = Screen::Config;
++                        }
++                        else
++                            return false;
++                    }
++                    break;
++                case Screen::Browser:
++                {
++                    const int count = static_cast<int>(discs.size()) + 1; // + "Procurar"
++                    if (left) browserSel = std::max(0, browserSel - 1);
++                    if (right) browserSel = std::min(count - 1, browserSel + 1);
++                    if (back) screen = Screen::Home;
++                    else if (ok)
++                    {
++                        if (browserSel < static_cast<int>(discs.size()))
++                        {
++                            infoSel = discs[browserSel].supported ? 0 : 1;
++                            screen = Screen::DiscInfo;
++                        }
++                        else
++                        {
++                            const std::string startDir = discs.empty() ? std::string() : toUtf8(fromUtf8(discs[0].path).parent_path());
++                            const std::string picked = FileDialog::openDiscImage(startDir);
++                            if (!picked.empty())
++                            {
++                                extra.push_back(picked);
++                                discs = scan(runtime, extra);
++                                for (size_t i = 0; i < discs.size(); ++i)
++                                    if (fromUtf8(discs[i].path) == fs::weakly_canonical(fromUtf8(picked)))
++                                        browserSel = static_cast<int>(i);
++                            }
++                        }
++                    }
++                    break;
++                }
++                case Screen::DiscInfo:
++                {
++                    const Disc &d = discs[browserSel];
++                    if (up || down) infoSel = d.supported ? 1 - infoSel : 1;
++                    if (back) screen = Screen::Browser;
++                    else if (ok)
++                    {
++                        if (infoSel == 0 && d.supported)
++                        {
++                            std::vector<uint8_t> elf;
++                            identify(runtime, fromUtf8(d.path), &elf);
++                            const fs::path cache = fromUtf8(GetApplicationDirectory()) / "cache";
++                            std::error_code ec;
++                            fs::create_directories(cache, ec);
++                            const fs::path elfPath = cache / fromUtf8(d.id);
++                            std::ofstream out(elfPath, std::ios::binary | std::ios::trunc);
++                            out.write(reinterpret_cast<const char *>(elf.data()), static_cast<std::streamsize>(elf.size()));
++                            out.close();
++                            start.discPath = d.path;
++                            start.elfPath = toUtf8(elfPath);
++                            start.title = d.title;
++                            OptionsMenu::setLastDisc(d.path);
++                            starting = true;
++                        }
++                        else
++                            screen = Screen::Browser;
++                    }
++                    break;
++                }
++                case Screen::Config:
++                    if (!OptionsMenu::shellUpdate())
++                        screen = Screen::Home;
++                    break;
++                }
++            }
++            else
++            {
++                startFade += dt * 1.5f;
++                if (startFade >= 1.0f)
++                {
++                    OptionsMenu::leaveShell();
++                    SetWindowTitle(("PS2-Recomp | " + start.title).c_str());
++                    return true;
++                }
++            }
++
++            // ---- draw ----
++            BeginDrawing();
++            ClearBackground(BLACK);
++            const float W = static_cast<float>(GetScreenWidth());
++            const float H = static_cast<float>(GetScreenHeight());
++            const float u = unit();
++            const float a = fade;
++            if (screen == Screen::Config)
++                OptionsMenu::shellDraw();
++            else
++            {
++                backdrop(1.0f, time);
++                // Clock, top right (the PS2 menus show it).
++                {
++                    char clock[32];
++                    const std::time_t now = std::time(nullptr);
++                    std::tm tm{};
++#if defined(_WIN32)
++                    localtime_s(&tm, &now);
++#else
++                    localtime_r(&now, &tm);
++#endif
++                    std::snprintf(clock, sizeof(clock), "%02d/%02d/%04d  %02d:%02d", tm.tm_mday, tm.tm_mon + 1, tm.tm_year + 1900, tm.tm_hour, tm.tm_min);
++                    const float cs = 22.0f * u;
++                    text(clock, W - measure(clock, cs).x - W * 0.05f, H * 0.05f, cs, withAlpha(kTextDim, a));
++                }
++                if (screen == Screen::Home)
++                {
++                    const char *items[3] = {"Navegador", "Configuração do Sistema", "Sair"};
++                    const float size = 50.0f * u;
++                    const float x = W * 0.56f;
++                    const float top = H * 0.38f;
++                    for (int i = 0; i < 3; ++i)
++                    {
++                        const float y = top + static_cast<float>(i) * size * 1.7f;
++                        const bool sel = i == homeSel;
++                        if (sel)
++                        {
++                            selection(x - 30.0f * u, y - size * 0.2f, W * 0.40f, size * 1.4f, a, time);
++                            glowText(items[i], x, y, size, withAlpha(kText, a), a);
++                        }
++                        else
++                            text(items[i], x, y, size * 0.92f, withAlpha(kTextDim, a));
++                    }
++                    // Left: a slowly turning ring of light, the PS2 menu's centrepiece reimagined.
++                    const float cx = W * 0.28f, cy = H * 0.52f;
++                    for (int i = 0; i < 12; ++i)
++                    {
++                        const float ang = time * 0.35f + static_cast<float>(i) * 0.5236f;
++                        const float rr = H * 0.17f;
++                        const float px = cx + std::cos(ang) * rr, py = cy + std::sin(ang) * rr * 0.45f;
++                        const float depth = 0.5f + 0.5f * std::sin(ang);
++                        const float hgt = H * (0.10f + 0.12f * depth);
++                        DrawRectangleGradientV(static_cast<int>(px - 6.0f * u), static_cast<int>(py - hgt), static_cast<int>(12.0f * u),
++                                               static_cast<int>(hgt), withAlpha(Color{90, 150, 255, 255}, 0.0f),
++                                               withAlpha(Color{150, 200, 255, 255}, (0.25f + 0.45f * depth) * a));
++                    }
++                    text("PS2-Recomp", W * 0.10f, H * 0.08f, 30.0f * u, withAlpha(kTextDim, a));
++                    buttonGuide("Entrar  (Enter)", nullptr, "Setas: escolher     F11: tela cheia", a);
++                }
++                else
++                {
++                    title("Navegador", "Discos encontrados  ·  escolha um para jogar", a);
++                    const int count = static_cast<int>(discs.size()) + 1;
++                    const float r = H * 0.09f;
++                    const float spacing = r * 3.0f;
++                    const float baseX = W * 0.5f - static_cast<float>(browserSel) * spacing;
++                    const float cy = H * 0.45f;
++                    for (int i = 0; i < count; ++i)
++                    {
++                        const float cx = baseX + static_cast<float>(i) * spacing;
++                        if (cx < -r * 2.0f || cx > W + r * 2.0f)
++                            continue;
++                        const bool sel = i == browserSel;
++                        const float fa = a * (sel ? 1.0f : 0.55f);
++                        std::string label, sub;
++                        if (i < static_cast<int>(discs.size()))
++                        {
++                            drawDisc(cx, cy, sel ? r * 1.12f : r, discs[i].supported, sel, time, fa);
++                            label = discs[i].title;
++                            sub = discs[i].id.empty() ? "" : discs[i].id;
++                        }
++                        else
++                        {
++                            drawFolder(cx, cy, r * 0.8f, sel, time, fa);
++                            label = "Procurar arquivo...";
++                            sub = ".iso / .bin";
++                        }
++                        const float ls = (sel ? 28.0f : 24.0f) * u;
++                        const std::string shown = shortened(label, 30);
++                        text(shown.c_str(), cx - measure(shown.c_str(), ls).x * 0.5f, cy + r * 1.35f, ls, withAlpha(sel ? kText : kTextDim, fa));
++                        text(sub.c_str(), cx - measure(sub.c_str(), 18.0f * u).x * 0.5f, cy + r * 1.35f + ls * 1.3f, 18.0f * u, withAlpha(kTextDim, fa));
++                    }
++                    if (discs.empty())
++                    {
++                        const char *msg = "Nenhum disco encontrado na pasta do programa. Use \"Procurar arquivo...\".";
++                        text(msg, W * 0.5f - measure(msg, 22.0f * u).x * 0.5f, H * 0.72f, 22.0f * u, withAlpha(kWarn, a));
++                    }
++
++                    if (screen == Screen::DiscInfo)
++                    {
++                        const Disc &d = discs[browserSel];
++                        const Rectangle panel{W * 0.18f, H * 0.62f, W * 0.64f, H * 0.26f};
++                        DrawRectangleRounded(panel, 0.08f, 8, withAlpha(Color{6, 10, 28, 255}, 0.92f * a));
++                        DrawRectangleRoundedLinesEx(panel, 0.08f, 8, 1.5f * u, withAlpha(kAccent, 0.7f * a));
++                        const float px = panel.x + 30.0f * u;
++                        float py = panel.y + 22.0f * u;
++                        glowText(d.title.c_str(), px, py, 30.0f * u, withAlpha(kText, a), a);
++                        py += 42.0f * u;
++                        text((d.id + "    " + shortened(d.path, 70)).c_str(), px, py, 18.0f * u, withAlpha(kTextDim, a));
++                        py += 28.0f * u;
++                        text(d.status.c_str(), px, py, 22.0f * u, withAlpha(d.supported ? Color{150, 235, 160, 255} : kWarn, a));
++                        py += 40.0f * u;
++                        const char *opts[2] = {"Iniciar jogo", "Voltar"};
++                        float ox = px;
++                        for (int i = 0; i < 2; ++i)
++                        {
++                            const bool enabled = i == 1 || d.supported;
++                            const bool sel = i == infoSel;
++                            const float os = 26.0f * u;
++                            if (sel)
++                            {
++                                selection(ox - 12.0f * u, py - 6.0f * u, measure(opts[i], os).x + 60.0f * u, os * 1.5f, a, time);
++                                glowText(opts[i], ox, py, os, withAlpha(kText, a), a);
++                            }
++                            else
++                                text(opts[i], ox, py, os, withAlpha(enabled ? kTextDim : Color{80, 86, 100, 255}, a));
++                            ox += measure(opts[i], os).x + 80.0f * u;
++                        }
++                    }
++                    buttonGuide(screen == Screen::DiscInfo ? "Confirmar  (Enter)" : "Escolher  (Enter)", "Voltar  (Esc)",
++                                screen == Screen::DiscInfo ? "Setas: escolher" : "Setas: escolher o disco", a);
++                }
++            }
++            if (starting)
++                DrawRectangle(0, 0, static_cast<int>(W), static_cast<int>(H), withAlpha(BLACK, std::min(1.0f, startFade)));
++            if (!pendingShot.empty())
++            {
++                rlDrawRenderBatchActive();
++                TakeScreenshot(pendingShot.c_str());
++                pendingShot.clear();
++            }
++            EndDrawing();
++        }
++        return false;
++    }
++}
+diff --git a/ps2xRuntime/src/lib/ps2_controls.cpp b/ps2xRuntime/src/lib/ps2_controls.cpp
+new file mode 100644
+index 0000000..cf4e4e5
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_controls.cpp
+@@ -0,0 +1,388 @@
++#include "ps2_controls.h"
++#include "ps2_ui.h"
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <ostream>
++#include <string>
++
++namespace Controls
++{
++    namespace
++    {
++        struct Def
++        {
++            const char *id;    // settings file key
++            const char *label; // shown on the page
++            int key1, key2;
++            int pad;           // raylib GamepadButton, 0 = none, -1 = gamepad stick (fixed)
++        };
++
++        const Def kDefaults[kInputCount] = {
++            {"cross", "Xis", KEY_X, KEY_SPACE, GAMEPAD_BUTTON_RIGHT_FACE_DOWN},
++            {"circle", "Bola", KEY_C, KEY_ESCAPE, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT},
++            {"square", "Quadrado", KEY_Z, KEY_KP_0, GAMEPAD_BUTTON_RIGHT_FACE_LEFT},
++            {"triangle", "Triângulo", KEY_V, KEY_KP_1, GAMEPAD_BUTTON_RIGHT_FACE_UP},
++            {"l1", "L1", KEY_Q, 0, GAMEPAD_BUTTON_LEFT_TRIGGER_1},
++            {"r1", "R1", KEY_E, 0, GAMEPAD_BUTTON_RIGHT_TRIGGER_1},
++            {"l2", "L2", KEY_LEFT_SHIFT, 0, GAMEPAD_BUTTON_LEFT_TRIGGER_2},
++            {"r2", "R2", KEY_RIGHT_SHIFT, 0, GAMEPAD_BUTTON_RIGHT_TRIGGER_2},
++            {"l3", "L3", KEY_R, 0, GAMEPAD_BUTTON_LEFT_THUMB},
++            {"r3", "R3", KEY_F, 0, GAMEPAD_BUTTON_RIGHT_THUMB},
++            {"start", "Start", KEY_ENTER, 0, GAMEPAD_BUTTON_MIDDLE_RIGHT},
++            {"select", "Select", KEY_TAB, 0, GAMEPAD_BUTTON_MIDDLE_LEFT},
++            {"dpad_up", "Direcional: cima", KEY_KP_8, 0, GAMEPAD_BUTTON_LEFT_FACE_UP},
++            {"dpad_down", "Direcional: baixo", KEY_KP_2, 0, GAMEPAD_BUTTON_LEFT_FACE_DOWN},
++            {"dpad_left", "Direcional: esquerda", KEY_KP_4, 0, GAMEPAD_BUTTON_LEFT_FACE_LEFT},
++            {"dpad_right", "Direcional: direita", KEY_KP_6, 0, GAMEPAD_BUTTON_LEFT_FACE_RIGHT},
++            {"left_up", "Analógico esq.: cima", KEY_W, KEY_UP, -1},
++            {"left_down", "Analógico esq.: baixo", KEY_S, KEY_DOWN, -1},
++            {"left_left", "Analógico esq.: esquerda", KEY_A, KEY_LEFT, -1},
++            {"left_right", "Analógico esq.: direita", KEY_D, KEY_RIGHT, -1},
++            {"right_up", "Analógico dir.: cima", KEY_I, 0, -1},
++            {"right_down", "Analógico dir.: baixo", KEY_K, 0, -1},
++            {"right_left", "Analógico dir.: esquerda", KEY_J, 0, -1},
++            {"right_right", "Analógico dir.: direita", KEY_L, 0, -1},
++        };
++
++        // [input][0..1] keys, [input][2] gamepad button. Atomics: the pad thread reads while the page edits.
++        std::array<std::array<std::atomic<int>, 3>, kInputCount> s_bind;
++        bool s_initialized = false;
++
++        void ensureInit()
++        {
++            if (s_initialized)
++                return;
++            s_initialized = true;
++            resetDefaults();
++        }
++
++        // ---- page state ----
++        bool s_pageOpen = false;
++        int s_row = 0;      // 0..kInputCount (last = restore defaults)
++        int s_col = 0;      // 0, 1 keys; 2 gamepad
++        bool s_capturing = false;
++        int s_captureHold = 0; // frames before accepting a capture (the confirming key is still down)
++
++        std::string keyName(int key)
++        {
++            if (key == 0)
++                return "-";
++            if (key >= KEY_A && key <= KEY_Z)
++                return std::string(1, static_cast<char>('A' + (key - KEY_A)));
++            if (key >= KEY_ZERO && key <= KEY_NINE)
++                return std::string(1, static_cast<char>('0' + (key - KEY_ZERO)));
++            if (key >= KEY_KP_0 && key <= KEY_KP_9)
++                return "Num " + std::string(1, static_cast<char>('0' + (key - KEY_KP_0)));
++            if (key >= KEY_F1 && key <= KEY_F12)
++                return "F" + std::to_string(key - KEY_F1 + 1);
++            switch (key)
++            {
++            case KEY_SPACE: return "Espaço";
++            case KEY_ESCAPE: return "Esc";
++            case KEY_ENTER: return "Enter";
++            case KEY_TAB: return "Tab";
++            case KEY_BACKSPACE: return "Backspace";
++            case KEY_INSERT: return "Insert";
++            case KEY_DELETE: return "Delete";
++            case KEY_RIGHT: return "Seta dir.";
++            case KEY_LEFT: return "Seta esq.";
++            case KEY_DOWN: return "Seta baixo";
++            case KEY_UP: return "Seta cima";
++            case KEY_PAGE_UP: return "Page Up";
++            case KEY_PAGE_DOWN: return "Page Down";
++            case KEY_HOME: return "Home";
++            case KEY_END: return "End";
++            case KEY_LEFT_SHIFT: return "Shift esq.";
++            case KEY_RIGHT_SHIFT: return "Shift dir.";
++            case KEY_LEFT_CONTROL: return "Ctrl esq.";
++            case KEY_RIGHT_CONTROL: return "Ctrl dir.";
++            case KEY_LEFT_ALT: return "Alt esq.";
++            case KEY_RIGHT_ALT: return "Alt dir.";
++            case KEY_KP_ENTER: return "Num Enter";
++            case KEY_KP_ADD: return "Num +";
++            case KEY_KP_SUBTRACT: return "Num -";
++            case KEY_KP_MULTIPLY: return "Num *";
++            case KEY_KP_DIVIDE: return "Num /";
++            case KEY_KP_DECIMAL: return "Num ,";
++            case KEY_COMMA: return ",";
++            case KEY_PERIOD: return ".";
++            case KEY_SLASH: return "/";
++            case KEY_SEMICOLON: return ";";
++            case KEY_APOSTROPHE: return "'";
++            case KEY_MINUS: return "-";
++            case KEY_EQUAL: return "=";
++            case KEY_LEFT_BRACKET: return "[";
++            case KEY_RIGHT_BRACKET: return "]";
++            case KEY_BACKSLASH: return "\\";
++            case KEY_GRAVE: return "`";
++            default: return "Tecla " + std::to_string(key);
++            }
++        }
++
++        std::string padName(int button)
++        {
++            switch (button)
++            {
++            case -1: return "Analógico";
++            case 0: return "-";
++            case GAMEPAD_BUTTON_LEFT_FACE_UP: return "Direcional cima";
++            case GAMEPAD_BUTTON_LEFT_FACE_RIGHT: return "Direcional direita";
++            case GAMEPAD_BUTTON_LEFT_FACE_DOWN: return "Direcional baixo";
++            case GAMEPAD_BUTTON_LEFT_FACE_LEFT: return "Direcional esquerda";
++            case GAMEPAD_BUTTON_RIGHT_FACE_UP: return "Botão de cima (Y / triângulo)";
++            case GAMEPAD_BUTTON_RIGHT_FACE_RIGHT: return "Botão da direita (B / bola)";
++            case GAMEPAD_BUTTON_RIGHT_FACE_DOWN: return "Botão de baixo (A / xis)";
++            case GAMEPAD_BUTTON_RIGHT_FACE_LEFT: return "Botão da esquerda (X / quadrado)";
++            case GAMEPAD_BUTTON_LEFT_TRIGGER_1: return "LB / L1";
++            case GAMEPAD_BUTTON_LEFT_TRIGGER_2: return "LT / L2";
++            case GAMEPAD_BUTTON_RIGHT_TRIGGER_1: return "RB / R1";
++            case GAMEPAD_BUTTON_RIGHT_TRIGGER_2: return "RT / R2";
++            case GAMEPAD_BUTTON_MIDDLE_LEFT: return "Back / Select";
++            case GAMEPAD_BUTTON_MIDDLE: return "Botão central";
++            case GAMEPAD_BUTTON_MIDDLE_RIGHT: return "Start";
++            case GAMEPAD_BUTTON_LEFT_THUMB: return "Analógico esq. (clique)";
++            case GAMEPAD_BUTTON_RIGHT_THUMB: return "Analógico dir. (clique)";
++            default: return "Botão " + std::to_string(button);
++            }
++        }
++
++        // Icons for the four face buttons, drawn (the font is Latin-1 only).
++        void faceIcon(int input, float x, float cy, float r, float a)
++        {
++            using namespace Ps2Ui;
++            const Color ring = withAlpha(kText, a);
++            switch (input)
++            {
++            case kCross:
++                DrawLineEx(Vector2{x - r, cy - r}, Vector2{x + r, cy + r}, 2.5f, withAlpha(Color{130, 170, 255, 255}, a));
++                DrawLineEx(Vector2{x + r, cy - r}, Vector2{x - r, cy + r}, 2.5f, withAlpha(Color{130, 170, 255, 255}, a));
++                break;
++            case kCircle:
++                DrawCircleLinesV(Vector2{x, cy}, r, withAlpha(Color{255, 120, 130, 255}, a));
++                break;
++            case kSquare:
++                DrawRectangleLinesEx(Rectangle{x - r, cy - r, r * 2.0f, r * 2.0f}, 2.0f, withAlpha(Color{240, 140, 220, 255}, a));
++                break;
++            case kTriangle:
++                DrawTriangleLines(Vector2{x, cy - r}, Vector2{x - r, cy + r * 0.8f}, Vector2{x + r, cy + r * 0.8f}, withAlpha(Color{120, 230, 180, 255}, a));
++                break;
++            default:
++                (void)ring;
++                break;
++            }
++        }
++    }
++
++    bool held(Input input, bool useGamepad)
++    {
++        ensureInit();
++        const auto &b = s_bind[input];
++        const int k1 = b[0].load(std::memory_order_relaxed), k2 = b[1].load(std::memory_order_relaxed);
++        if ((k1 > 0 && IsKeyDown(k1)) || (k2 > 0 && IsKeyDown(k2)))
++            return true;
++        const int pad = b[2].load(std::memory_order_relaxed);
++        return useGamepad && pad > 0 && IsGamepadButtonDown(0, pad);
++    }
++
++    void resetDefaults()
++    {
++        s_initialized = true;
++        for (int i = 0; i < kInputCount; ++i)
++        {
++            s_bind[i][0].store(kDefaults[i].key1);
++            s_bind[i][1].store(kDefaults[i].key2);
++            s_bind[i][2].store(kDefaults[i].pad);
++        }
++    }
++
++    void writeIni(std::ostream &out)
++    {
++        ensureInit();
++        for (int i = 0; i < kInputCount; ++i)
++            out << "ctl_" << kDefaults[i].id << "=" << s_bind[i][0].load() << "," << s_bind[i][1].load() << ","
++                << s_bind[i][2].load() << "\n";
++    }
++
++    bool readIni(const std::string &key, const std::string &value)
++    {
++        ensureInit();
++        if (key.rfind("ctl_", 0) != 0)
++            return false;
++        const std::string id = key.substr(4);
++        for (int i = 0; i < kInputCount; ++i)
++        {
++            if (id != kDefaults[i].id)
++                continue;
++            int v[3] = {0, 0, 0};
++            if (std::sscanf(value.c_str(), "%d,%d,%d", &v[0], &v[1], &v[2]) == 3)
++            {
++                s_bind[i][0].store(v[0]);
++                s_bind[i][1].store(v[1]);
++                s_bind[i][2].store(kDefaults[i].pad < 0 ? -1 : v[2]); // sticks stay on the sticks
++            }
++            return true;
++        }
++        return true;
++    }
++
++    void openPage()
++    {
++        ensureInit();
++        s_pageOpen = true;
++        s_row = 0;
++        s_col = 0;
++        s_capturing = false;
++    }
++
++    bool pageOpen()
++    {
++        return s_pageOpen;
++    }
++
++    void updatePage()
++    {
++        if (!s_pageOpen)
++            return;
++        constexpr int kPad = 0;
++        const auto padPressed = [&](int button) { return IsGamepadAvailable(kPad) && IsGamepadButtonPressed(kPad, button); };
++        if (s_capturing)
++        {
++            if (s_captureHold > 0)
++            {
++                --s_captureHold;
++                while (GetKeyPressed() != 0)
++                {
++                }
++                return;
++            }
++            if (s_col < 2)
++            {
++                const int key = GetKeyPressed();
++                if (key == KEY_ESCAPE)
++                    s_capturing = false;
++                else if (key == KEY_BACKSPACE || key == KEY_DELETE)
++                {
++                    s_bind[s_row][s_col].store(0);
++                    s_capturing = false;
++                }
++                else if (key != 0 && key != KEY_F2 && key != KEY_F11)
++                {
++                    s_bind[s_row][s_col].store(key);
++                    s_capturing = false;
++                }
++            }
++            else
++            {
++                if (IsKeyPressed(KEY_ESCAPE))
++                    s_capturing = false;
++                else if (IsKeyPressed(KEY_BACKSPACE) || IsKeyPressed(KEY_DELETE))
++                {
++                    s_bind[s_row][2].store(0);
++                    s_capturing = false;
++                }
++                else if (IsGamepadAvailable(kPad))
++                    for (int button = 1; button <= GAMEPAD_BUTTON_RIGHT_THUMB; ++button)
++                        if (button != GAMEPAD_BUTTON_MIDDLE && IsGamepadButtonPressed(kPad, button))
++                        {
++                            s_bind[s_row][2].store(button);
++                            s_capturing = false;
++                            break;
++                        }
++            }
++            return;
++        }
++        if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE) || padPressed(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))
++        {
++            s_pageOpen = false;
++            return;
++        }
++        const auto rep = [](int key) { return IsKeyPressed(key) || IsKeyPressedRepeat(key); };
++        if (rep(KEY_UP) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_UP))
++            s_row = (s_row + kInputCount) % (kInputCount + 1);
++        if (rep(KEY_DOWN) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_DOWN))
++            s_row = (s_row + 1) % (kInputCount + 1);
++        if (rep(KEY_LEFT) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_LEFT))
++            s_col = std::max(0, s_col - 1);
++        if (rep(KEY_RIGHT) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_RIGHT))
++            s_col = std::min(2, s_col + 1);
++        const bool confirm = IsKeyPressed(KEY_ENTER) || padPressed(GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
++        if (!confirm)
++            return;
++        if (s_row == kInputCount)
++        {
++            resetDefaults();
++            return;
++        }
++        if (s_col == 2 && kDefaults[s_row].pad < 0)
++            return; // sticks are the gamepad's sticks
++        s_capturing = true;
++        s_captureHold = 6;
++    }
++
++    void drawPage(float a, float time)
++    {
++        using namespace Ps2Ui;
++        const float W = static_cast<float>(GetScreenWidth());
++        const float H = static_cast<float>(GetScreenHeight());
++        const float u = unit();
++        const float top = title("Controles", "Teclado e controle  ·  Enter: mudar  ·  Backspace: limpar", a) + 20.0f * u;
++        const float left = W * 0.10f;
++        const float colX[3] = {W * 0.42f, W * 0.56f, W * 0.70f};
++        const float headSize = 20.0f * u;
++        text("Tecla 1", colX[0], top, headSize, withAlpha(kTextDim, a));
++        text("Tecla 2", colX[1], top, headSize, withAlpha(kTextDim, a));
++        text("Controle", colX[2], top, headSize, withAlpha(kTextDim, a));
++
++        const int rows = kInputCount + 1;
++        const float listTop = top + headSize * 1.8f;
++        const float rowH = std::min(34.0f * u, (H - 120.0f * u - listTop) / static_cast<float>(rows));
++        const float size = rowH * 0.62f;
++        for (int r = 0; r < rows; ++r)
++        {
++            const float y = listTop + rowH * static_cast<float>(r);
++            const bool sel = r == s_row;
++            if (sel)
++                selection(left - 24.0f * u, y, W * 0.80f, rowH * 0.92f, a, time);
++            const Color c = withAlpha(sel ? kText : kTextDim, a);
++            const float ty = y + (rowH - size) * 0.45f;
++            if (r == kInputCount)
++            {
++                if (sel)
++                    glowText("Restaurar padrões", left, ty, size, c, a);
++                else
++                    text("Restaurar padrões", left, ty, size, c);
++                continue;
++            }
++            float lx = left;
++            if (r <= kTriangle)
++            {
++                faceIcon(r, left + size * 0.45f, ty + size * 0.55f, size * 0.32f, a);
++                lx += size * 1.2f;
++            }
++            if (sel)
++                glowText(kDefaults[r].label, lx, ty, size, c, a);
++            else
++                text(kDefaults[r].label, lx, ty, size, c);
++            for (int col = 0; col < 3; ++col)
++            {
++                const bool cell = sel && col == s_col;
++                std::string v;
++                if (cell && s_capturing)
++                    v = col < 2 ? "pressione uma tecla..." : "pressione um botão...";
++                else
++                    v = col < 2 ? keyName(s_bind[r][col].load()) : padName(s_bind[r][2].load());
++                const Color vc = cell ? (s_capturing ? withAlpha(kWarn, a) : withAlpha(kText, a)) : c;
++                if (cell && !s_capturing)
++                    DrawRectangleLinesEx(Rectangle{colX[col] - 8.0f * u, y + 2.0f * u, W * 0.135f, rowH * 0.86f}, 1.5f * u,
++                                         withAlpha(kAccent, a));
++                text(v.c_str(), colX[col], ty, size * 0.92f, vc);
++            }
++        }
++        buttonGuide("Mudar  (Enter)", "Voltar  (Esc)", "Setas: escolher     Backspace: limpar", a);
++    }
++}
 diff --git a/ps2xRuntime/src/lib/ps2_debug_panel.cpp b/ps2xRuntime/src/lib/ps2_debug_panel.cpp
 index c9aa2c6..308a435 100644
 --- a/ps2xRuntime/src/lib/ps2_debug_panel.cpp
@@ -6201,6 +7516,73 @@ index c9aa2c6..308a435 100644
  
      if (!m_visible)
      {
+diff --git a/ps2xRuntime/src/lib/ps2_file_dialog.cpp b/ps2xRuntime/src/lib/ps2_file_dialog.cpp
+new file mode 100644
+index 0000000..f994fb5
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_file_dialog.cpp
+@@ -0,0 +1,61 @@
++#include "ps2_file_dialog.h"
++
++#if defined(_WIN32)
++#define NOMINMAX
++#include <windows.h>
++#include <commdlg.h>
++#pragma comment(lib, "comdlg32.lib")
++#include <vector>
++
++namespace
++{
++    std::wstring widen(const std::string &s)
++    {
++        if (s.empty())
++            return {};
++        const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
++        std::wstring out(static_cast<size_t>(n), L'\0');
++        MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n);
++        out.resize(static_cast<size_t>(n > 0 ? n - 1 : 0));
++        return out;
++    }
++
++    std::string narrow(const wchar_t *s)
++    {
++        const int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, nullptr, 0, nullptr, nullptr);
++        std::string out(static_cast<size_t>(n), '\0');
++        WideCharToMultiByte(CP_UTF8, 0, s, -1, out.data(), n, nullptr, nullptr);
++        out.resize(static_cast<size_t>(n > 0 ? n - 1 : 0));
++        return out;
++    }
++}
++
++namespace FileDialog
++{
++    std::string openDiscImage(const std::string &startFolder)
++    {
++        std::vector<wchar_t> file(32768, L'\0');
++        const std::wstring folder = widen(startFolder);
++        OPENFILENAMEW ofn = {};
++        ofn.lStructSize = sizeof(ofn);
++        ofn.hwndOwner = GetActiveWindow();
++        ofn.lpstrFilter = L"Imagens de disco do PS2 (*.iso, *.bin)\0*.iso;*.bin\0Todos os arquivos\0*.*\0";
++        ofn.lpstrFile = file.data();
++        ofn.nMaxFile = static_cast<DWORD>(file.size());
++        ofn.lpstrInitialDir = folder.empty() ? nullptr : folder.c_str();
++        ofn.lpstrTitle = L"Escolher o disco do jogo";
++        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
++        if (!GetOpenFileNameW(&ofn))
++            return {};
++        return narrow(file.data());
++    }
++}
++#else
++namespace FileDialog
++{
++    std::string openDiscImage(const std::string &)
++    {
++        return {};
++    }
++}
++#endif
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
 index 113b1b2..c844cd9 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
@@ -6990,14 +8372,17 @@ index 95f0c19..e113d4e 100644
      if (decodeEeTimerRegister(address, timerIndex, timerOffset))
 diff --git a/ps2xRuntime/src/lib/ps2_options_menu.cpp b/ps2xRuntime/src/lib/ps2_options_menu.cpp
 new file mode 100644
-index 0000000..36ea76e
+index 0000000..5a769ce
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/ps2_options_menu.cpp
-@@ -0,0 +1,709 @@
+@@ -0,0 +1,734 @@
 +#include "ps2_options_menu.h"
++#include "ps2_controls.h"
 +#include "ps2_runtime.h"
++#include "ps2_ui.h"
 +#include "runtime/ee_scheduler.h"
 +#include "raylib.h"
++#include "rlgl.h"
 +#include "runtime/gs/gs_gpu_backend.h"
 +
 +#include <algorithm>
@@ -7007,7 +8392,6 @@ index 0000000..36ea76e
 +#include <cstdlib>
 +#include <cstring>
 +#include <fstream>
-+#include <map>
 +#include <string>
 +#include <vector>
 +
@@ -7015,28 +8399,32 @@ index 0000000..36ea76e
 +{
 +    namespace
 +    {
++        using namespace Ps2Ui;
++
 +        // ---- Settings ----
 +        struct Settings
 +        {
-+            int ssaa = 4;           // PS2X_GS_SSAA (startup)
++            int ssaa = 4;           // PS2X_GS_SSAA
 +            bool gpu = true;        // PS2X_GS=gpu (startup)
-+            bool widescreen = true; // PS2X_WIDESCREEN (startup: the game reads the TV type at boot)
++            bool widescreen = true; // PS2X_WIDESCREEN (the game reads the TV type at boot)
 +            bool upscale = true;
-+            int sharpness = 7;      // 0..8; RCAS stops = (8 - level) * 0.25
++            int sharpness = 4;      // 0..8; RCAS stops = (8 - level) * 0.25 (high values ring around text)
++            bool antiAlias = true;  // FXAA before upscaling
 +            bool fullscreen = false;
 +            int volume = 100;       // 0..100
-+            bool keyboardStick = true;
 +            bool showSpeed = false;
 +            bool debugPanel = false;
++            std::string lastDisc;   // boot shell: the disc image started last
 +        };
 +
 +        Settings s_settings;
 +        Settings s_startup; // values the running session started with (startup-only options)
 +        std::atomic<bool> s_open{false};
 +        std::atomic<int> s_inputHold{0}; // frames of blocked game input after closing (keys still held)
-+        std::atomic<bool> s_keyboardStick{true};
 +        std::atomic<int> s_debugRequest{-1};
++        std::atomic<bool> s_widescreen{true};
 +        bool s_muted = false;
++        bool s_shellMode = false; // opened from the boot shell: no game running yet
 +
 +        std::string settingsPath()
 +        {
@@ -7054,27 +8442,26 @@ index 0000000..36ea76e
 +            out << "widescreen=" << (s_settings.widescreen ? 1 : 0) << "\n";
 +            out << "upscale=" << (s_settings.upscale ? 1 : 0) << "\n";
 +            out << "sharpness=" << s_settings.sharpness << "\n";
++            out << "antialias=" << (s_settings.antiAlias ? 1 : 0) << "\n";
 +            out << "fullscreen=" << (s_settings.fullscreen ? 1 : 0) << "\n";
 +            out << "volume=" << s_settings.volume << "\n";
-+            out << "keyboard_left_stick=" << (s_settings.keyboardStick ? 1 : 0) << "\n";
 +            out << "show_speed=" << (s_settings.showSpeed ? 1 : 0) << "\n";
 +            out << "debug_panel=" << (s_settings.debugPanel ? 1 : 0) << "\n";
++            out << "last_disc=" << s_settings.lastDisc << "\n";
++            Controls::writeIni(out);
 +        }
 +
-+        void setEnvDefault(const char *name, const std::string &value)
++        void setEnv(const char *name, const std::string &value, bool onlyIfUnset)
 +        {
-+            if (std::getenv(name) != nullptr)
++            if (onlyIfUnset && std::getenv(name) != nullptr)
 +                return;
 +#if defined(_WIN32)
 +            _putenv_s(name, value.c_str());
 +#else
-+            setenv(name, value.c_str(), 0);
++            setenv(name, value.c_str(), onlyIfUnset ? 0 : 1);
 +#endif
 +        }
 +
-+        // ---- Look (after the PS2 system configuration screen: deep blue dark, glowing white selection) ----
-+        Font s_font{};
-+        bool s_fontLoaded = false;
 +        float s_openAnim = 0.0f; // 0..1 fade
 +        int s_selected = 0;
 +        float s_time = 0.0f;
@@ -7082,38 +8469,7 @@ index 0000000..36ea76e
 +        uint64_t s_lastTick = 0;
 +        double s_lastSpeedTime = 0.0;
 +        float s_vps = 0.0f;
-+
-+        const Color kText = {222, 232, 255, 255};
-+        const Color kTextDim = {122, 140, 178, 255};
-+        const Color kAccent = {90, 150, 255, 255};
-+        const Color kGlow = {70, 130, 255, 255};
-+
-+        Color withAlpha(Color c, float a)
-+        {
-+            c.a = static_cast<unsigned char>(std::clamp(a, 0.0f, 1.0f) * static_cast<float>(c.a));
-+            return c;
-+        }
-+
-+        Vector2 measure(const char *text, float size)
-+        {
-+            return MeasureTextEx(s_fontLoaded ? s_font : GetFontDefault(), text, size, size * 0.02f);
-+        }
-+
-+        void text(const char *t, float x, float y, float size, Color c)
-+        {
-+            DrawTextEx(s_fontLoaded ? s_font : GetFontDefault(), t, Vector2{x, y}, size, size * 0.02f, c);
-+        }
-+
-+        void glowText(const char *t, float x, float y, float size, Color c, float glow)
-+        {
-+            const float r = size * 0.06f;
-+            for (int i = 0; i < 8; ++i)
-+            {
-+                const float ang = static_cast<float>(i) * 0.785398f;
-+                text(t, x + std::cos(ang) * r, y + std::sin(ang) * r, size, withAlpha(kGlow, 0.18f * glow * c.a / 255.0f));
-+            }
-+            text(t, x, y, size, c);
-+        }
++        std::string s_pendingShot; // PS2X_MENU_SCRIPT shot=
 +
 +        // ---- Items ----
 +        enum Item
@@ -7123,9 +8479,10 @@ index 0000000..36ea76e
 +            kRenderer,
 +            kUpscale,
 +            kSharpness,
++            kAntiAlias,
 +            kFullscreen,
 +            kVolume,
-+            kKeyboard,
++            kControls,
 +            kShowSpeed,
 +            kDebugPanel,
 +            kBack,
@@ -7141,19 +8498,21 @@ index 0000000..36ea76e
 +            case kRenderer: return "Renderizador";
 +            case kUpscale: return "Ampliação para a tela";
 +            case kSharpness: return "Nitidez da ampliação";
++            case kAntiAlias: return "Suavização de bordas";
 +            case kFullscreen: return "Tela cheia";
 +            case kVolume: return "Volume";
-+            case kKeyboard: return "Setas e WASD controlam";
++            case kControls: return "Controles";
 +            case kShowSpeed: return "Mostrar velocidade";
 +            case kDebugPanel: return "Painel de depuração";
-+            case kBack: return "Voltar ao jogo";
++            case kBack: return s_shellMode ? "Voltar ao menu principal" : "Voltar ao jogo";
 +            default: return "";
 +            }
 +        }
 +
++        // Applies only when the game starts: the renderer always, the TV type once the game has read it.
 +        bool startupOnly(int item)
 +        {
-+            return item == kRenderer || item == kAspect;
++            return item == kRenderer || (item == kAspect && !s_shellMode);
 +        }
 +
 +        // Text value, or empty for bar-style values (drawn separately).
@@ -7173,8 +8532,9 @@ index 0000000..36ea76e
 +            case kAspect: return st.widescreen ? "16:9 (widescreen)" : "4:3";
 +            case kRenderer: return st.gpu ? "Placa de vídeo (Vulkan)" : "Processador";
 +            case kUpscale: return st.upscale ? "Ligada (FSR 1)" : "Desligada";
++            case kAntiAlias: return st.antiAlias ? "Ligada (FXAA)" : "Desligada";
 +            case kFullscreen: return st.fullscreen ? "Ligada" : "Desligada";
-+            case kKeyboard: return st.keyboardStick ? "Analógico (andar)" : "Direcional";
++            case kControls: return "Teclado e controle";
 +            case kShowSpeed: return st.showSpeed ? "Ligado" : "Desligado";
 +            case kDebugPanel: return st.debugPanel ? "Ligado" : "Desligado";
 +            default: return "";
@@ -7194,15 +8554,21 @@ index 0000000..36ea76e
 +                if (!s_muted && !s_open.load())
 +                    SetMasterVolume(static_cast<float>(st.volume) / 100.0f);
 +                break;
-+            case kKeyboard:
-+                s_keyboardStick.store(st.keyboardStick, std::memory_order_relaxed);
-+                break;
 +            case kDebugPanel:
 +                s_debugRequest.store(st.debugPanel ? 1 : 0, std::memory_order_relaxed);
 +                break;
 +            case kResolution:
 +                if (s_startup.gpu)
 +                    GSGpuBackendSetSsaa(static_cast<uint32_t>(st.ssaa));
++                break;
++            case kAspect:
++                // Before the game boots it has not read the TV type yet: this run gets the new one.
++                if (s_shellMode)
++                {
++                    setEnv("PS2X_WIDESCREEN", st.widescreen ? "1" : "0", false);
++                    s_widescreen.store(st.widescreen);
++                    s_startup.widescreen = st.widescreen;
++                }
 +                break;
 +            default:
 +                break;
@@ -7230,12 +8596,16 @@ index 0000000..36ea76e
 +            case kRenderer: st.gpu = !st.gpu; break;
 +            case kAspect: st.widescreen = !st.widescreen; break;
 +            case kUpscale: st.upscale = !st.upscale; break;
++            case kAntiAlias: st.antiAlias = !st.antiAlias; break;
 +            case kSharpness: st.sharpness = dir == 0 ? (st.sharpness + 1) % 9 : std::clamp(st.sharpness + step, 0, 8); break;
 +            case kFullscreen: st.fullscreen = !st.fullscreen; break;
 +            case kVolume: st.volume = dir == 0 ? (st.volume >= 100 ? 0 : st.volume + 10) : std::clamp(st.volume + step * 10, 0, 100); break;
-+            case kKeyboard: st.keyboardStick = !st.keyboardStick; break;
 +            case kShowSpeed: st.showSpeed = !st.showSpeed; break;
 +            case kDebugPanel: st.debugPanel = !st.debugPanel; break;
++            case kControls:
++                if (dir == 0)
++                    Controls::openPage();
++                break;
 +            default: break;
 +            }
 +            applyLive(item);
@@ -7253,7 +8623,7 @@ index 0000000..36ea76e
 +            s_open.store(open);
 +            // The game stops at its next vblank; mute meanwhile (the SPU2 stops producing, the host stream would
 +            // otherwise click on the underrun).
-+            if (!s_muted)
++            if (!s_muted && !s_shellMode)
 +                SetMasterVolume(open ? 0.0f : static_cast<float>(s_settings.volume) / 100.0f);
 +            if (!open)
 +            {
@@ -7303,6 +8673,137 @@ index 0000000..36ea76e
 +        {
 +            return IsKeyPressed(key) || IsKeyPressedRepeat(key);
 +        }
++
++        // Menu navigation shared by the in-game menu and the shell (s_open already true).
++        void handleMenuInput(bool toggle)
++        {
++            if (Controls::pageOpen())
++            {
++                Controls::updatePage();
++                if (!Controls::pageOpen())
++                    save();
++                return;
++            }
++            if (toggle || IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE) || padPressed(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))
++            {
++                setOpen(false);
++                return;
++            }
++            int vertical = 0, horizontal = 0;
++            if (keyRepeat(KEY_UP) || keyRepeat(KEY_W) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_UP))
++                vertical = -1;
++            if (keyRepeat(KEY_DOWN) || keyRepeat(KEY_S) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_DOWN))
++                vertical = 1;
++            if (keyRepeat(KEY_LEFT) || keyRepeat(KEY_A) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_LEFT))
++                horizontal = -1;
++            if (keyRepeat(KEY_RIGHT) || keyRepeat(KEY_D) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_RIGHT))
++                horizontal = 1;
++            if (vertical == 0)
++                vertical = stickRepeat(GAMEPAD_AXIS_LEFT_Y);
++            if (horizontal == 0)
++                horizontal = stickRepeat(GAMEPAD_AXIS_LEFT_X);
++            if (vertical != 0)
++                s_selected = (s_selected + vertical + kItemCount) % kItemCount;
++            const bool confirm = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_X) ||
++                                 padPressed(GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
++            if (s_selected == kBack)
++            {
++                if (confirm)
++                    setOpen(false);
++                return;
++            }
++            if (horizontal != 0)
++                change(s_selected, horizontal);
++            else if (confirm)
++                change(s_selected, 0);
++        }
++
++        void drawMenu(float a)
++        {
++            const float W = static_cast<float>(GetScreenWidth());
++            const float H = static_cast<float>(GetScreenHeight());
++            const float u = unit();
++            backdrop(s_shellMode ? 1.0f : a, s_time);
++            if (Controls::pageOpen())
++            {
++                Controls::drawPage(a, s_time);
++                return;
++            }
++            title("Configuração do Sistema", "Bully  ·  PS2Recomp", a);
++
++            const float left = W * 0.10f;
++            const float rowH = std::min(56.0f * u, H * 0.6f / static_cast<float>(kItemCount));
++            const float top = H * 0.25f;
++            const float itemSize = rowH * 0.5f;
++            const float valueX = W * 0.52f;
++            for (int i = 0; i < kItemCount; ++i)
++            {
++                const float y = top + rowH * static_cast<float>(i);
++                const bool sel = i == s_selected;
++                const float ty = y + (rowH - itemSize) * 0.5f;
++                if (sel)
++                    selection(left - 24.0f * u, y + rowH * 0.08f, W * 0.80f, rowH * 0.84f, a, s_time);
++                const Color labelColor = withAlpha(sel ? kText : kTextDim, a);
++                if (sel)
++                    glowText(itemLabel(i), left, ty, itemSize, labelColor, a);
++                else
++                    text(itemLabel(i), left, ty, itemSize, labelColor);
++                if (i == kBack)
++                    continue;
++                if (startupOnly(i))
++                    text("*", left + measure(itemLabel(i), itemSize).x + 6.0f * u, ty, itemSize * 0.8f, withAlpha(kAccent, a));
++
++                const float vx = valueX;
++                const float cy = ty + itemSize * 0.55f, s = itemSize * 0.22f;
++                if (sel && i != kControls)
++                    arrowLeft(vx - 26.0f * u, cy, s, withAlpha(kAccent, a));
++                float valueEnd = vx;
++                if (i == kSharpness || i == kVolume)
++                {
++                    const int level = i == kSharpness ? s_settings.sharpness : s_settings.volume / 10;
++                    const int levels = i == kSharpness ? 8 : 10;
++                    const float bw = 18.0f * u, gap = 5.0f * u, bh = itemSize * 0.62f;
++                    for (int b = 0; b < levels; ++b)
++                    {
++                        const Rectangle r{vx + b * (bw + gap), ty + (itemSize - bh) * 0.55f, bw, bh};
++                        if (b < level)
++                            DrawRectangleRec(r, withAlpha(sel ? kText : kTextDim, a));
++                        else
++                            DrawRectangleLinesEx(r, 1.5f * u, withAlpha(kTextDim, 0.6f * a));
++                    }
++                    valueEnd = vx + levels * (bw + gap);
++                    char buf[16];
++                    if (i == kVolume)
++                        std::snprintf(buf, sizeof(buf), "%d%%", s_settings.volume);
++                    else
++                        std::snprintf(buf, sizeof(buf), "%d", s_settings.sharpness);
++                    text(buf, valueEnd + 10.0f * u, ty, itemSize, labelColor);
++                    valueEnd += 10.0f * u + measure(buf, itemSize).x;
++                }
++                else
++                {
++                    const std::string v = itemValue(i);
++                    text(v.c_str(), vx, ty, itemSize, labelColor);
++                    valueEnd = vx + measure(v.c_str(), itemSize).x;
++                }
++                if (sel && i != kControls)
++                    arrowRight(valueEnd + 14.0f * u, cy, s, withAlpha(kAccent, a));
++            }
++
++            const float noteY = top + rowH * static_cast<float>(kItemCount) + 18.0f * u;
++            const float noteSize = 21.0f * u;
++            text("* vale na próxima vez que o jogo abrir", left, noteY, noteSize, withAlpha(kTextDim, a));
++            if (pendingRestart())
++                text("Reinicie o jogo para aplicar as opções marcadas com *.", left, noteY + noteSize * 1.4f, noteSize,
++                     withAlpha(kWarn, a));
++            else if (s_selected == kResolution && !s_startup.gpu)
++                text("A resolução só muda com o renderizador da placa de vídeo.", left, noteY + noteSize * 1.4f, noteSize,
++                     withAlpha(kWarn, a));
++            buttonGuide("Alterar  (Enter)", "Voltar  (Esc)",
++                        s_shellMode ? "Setas: escolher e mudar     F11: tela cheia"
++                                    : "Setas: escolher e mudar     F2: abrir/fechar     F11: tela cheia",
++                        a);
++        }
 +    }
 +
 +    void loadSettingsIntoEnvironment()
@@ -7312,30 +8813,36 @@ index 0000000..36ea76e
 +        std::string line;
 +        while (std::getline(in, line))
 +        {
++            if (!line.empty() && line.back() == '\r')
++                line.pop_back();
 +            if (line.empty() || line[0] == '#')
 +                continue;
 +            const auto eq = line.find('=');
 +            if (eq == std::string::npos)
 +                continue;
 +            const std::string key = line.substr(0, eq);
-+            const int value = std::atoi(line.c_str() + eq + 1);
++            const std::string rawValue = line.substr(eq + 1);
++            const int value = std::atoi(rawValue.c_str());
 +            if (key == "resolution_ssaa") st.ssaa = (value >= 16) ? 16 : (value >= 8) ? 8 : (value >= 4) ? 4 : 1;
 +            else if (key == "renderer_gpu") st.gpu = value != 0;
 +            else if (key == "widescreen") st.widescreen = value != 0;
 +            else if (key == "upscale") st.upscale = value != 0;
 +            else if (key == "sharpness") st.sharpness = std::clamp(value, 0, 8);
++            else if (key == "antialias") st.antiAlias = value != 0;
 +            else if (key == "fullscreen") st.fullscreen = value != 0;
 +            else if (key == "volume") st.volume = std::clamp(value, 0, 100);
-+            else if (key == "keyboard_left_stick") st.keyboardStick = value != 0;
 +            else if (key == "show_speed") st.showSpeed = value != 0;
 +            else if (key == "debug_panel") st.debugPanel = value != 0;
++            else if (key == "last_disc") st.lastDisc = rawValue;
++            else
++                Controls::readIni(key, rawValue);
 +        }
 +        // Startup-only settings become environment defaults; what the environment already says wins (and is what
 +        // the menu shows, since that is what runs).
-+        setEnvDefault("PS2X_GS", st.gpu ? "gpu" : "cpu");
-+        setEnvDefault("PS2X_GS_SSAA", std::to_string(st.ssaa));
-+        setEnvDefault("PS2X_WIDESCREEN", st.widescreen ? "1" : "0");
-+        setEnvDefault("PS2X_VU1_THREAD", "1"); // the tested and fastest mode; PS2X_VU1_THREAD=0 for experiments
++        setEnv("PS2X_GS", st.gpu ? "gpu" : "cpu", true);
++        setEnv("PS2X_GS_SSAA", std::to_string(st.ssaa), true);
++        setEnv("PS2X_WIDESCREEN", st.widescreen ? "1" : "0", true);
++        setEnv("PS2X_VU1_THREAD", "1", true); // the tested and fastest mode; PS2X_VU1_THREAD=0 for experiments
 +        if (const char *gs = std::getenv("PS2X_GS"))
 +            st.gpu = std::string(gs) == "gpu";
 +        if (const char *ssaa = std::getenv("PS2X_GS_SSAA"))
@@ -7351,34 +8858,17 @@ index 0000000..36ea76e
 +            st.sharpness = std::clamp(8 - static_cast<int>(std::lround(std::atof(sharp) / 0.25)), 0, 8);
 +        s_settings = st;
 +        s_startup = st;
-+        s_keyboardStick.store(st.keyboardStick);
++        s_widescreen.store(st.widescreen);
 +        s_debugRequest.store(st.debugPanel ? 1 : 0);
 +    }
 +
 +    void initialize()
 +    {
-+        // Latin-1 so the Portuguese labels render (ç, ã, é, ...); the multiplication sign is U+00D7.
-+        std::vector<int> codepoints;
-+        for (int c = 32; c < 256; ++c)
-+            codepoints.push_back(c);
-+        const char *candidates[] = {"C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"};
-+        for (const char *path : candidates)
-+        {
-+            if (!FileExists(path))
-+                continue;
-+            s_font = LoadFontEx(path, 72, codepoints.data(), static_cast<int>(codepoints.size()));
-+            if (s_font.texture.id != 0)
-+            {
-+                SetTextureFilter(s_font.texture, TEXTURE_FILTER_BILINEAR);
-+                s_fontLoaded = true;
-+                break;
-+            }
-+        }
++        loadFont();
 +        const char *mute = std::getenv("PS2X_MUTE");
 +        s_muted = mute && mute[0] == '1';
 +        applyLive(kVolume);
 +        applyLive(kFullscreen);
-+        applyLive(kKeyboard);
 +        applyLive(kDebugPanel);
 +    }
 +
@@ -7406,31 +8896,65 @@ index 0000000..36ea76e
 +            save();
 +        }
 +
-+        // PS2X_SSAA_SWITCH_AT=<s>:<rate>[,<s>:<rate>...]: changes the resolution setting at those times, as the
-+        // menu would (unattended test runs).
++        // PS2X_MENU_SCRIPT=<s>:<key>=<value>,...: changes settings at those times as the menu would, for unattended
++        // test runs. Keys: ssaa, upscale, sharp (0..8), aa, speed, bilinear, sstex, promotion, lod0, shot (=<file.png>:
++        // the window's next frame, saved next to the executable).
 +        {
-+            static std::vector<std::pair<double, int>> switches = []()
++            struct Step
 +            {
-+                std::vector<std::pair<double, int>> out;
-+                if (const char *v = std::getenv("PS2X_SSAA_SWITCH_AT"))
-+                    for (const char *p = v; p && *p;)
++                double at;
++                std::string key, value;
++            };
++            static std::vector<Step> steps = []()
++            {
++                std::vector<Step> out;
++                if (const char *v = std::getenv("PS2X_MENU_SCRIPT"))
++                {
++                    std::string all(v);
++                    size_t pos = 0;
++                    while (pos < all.size())
 +                    {
-+                        double t = std::atof(p);
-+                        const char *colon = std::strchr(p, ':');
-+                        if (!colon)
-+                            break;
-+                        out.emplace_back(t, std::atoi(colon + 1));
-+                        p = std::strchr(colon, ',');
-+                        if (p)
-+                            ++p;
++                        const size_t end = std::min(all.find(',', pos), all.size());
++                        const std::string item = all.substr(pos, end - pos);
++                        const size_t colon = item.find(':'), eq = item.find('=');
++                        if (colon != std::string::npos && eq != std::string::npos && eq > colon)
++                            out.push_back({std::atof(item.c_str()), item.substr(colon + 1, eq - colon - 1), item.substr(eq + 1)});
++                        pos = end + 1;
 +                    }
++                }
 +                return out;
 +            }();
-+            if (!switches.empty() && now >= switches.front().first)
++            while (!steps.empty() && now >= steps.front().at)
 +            {
-+                s_settings.ssaa = switches.front().second;
-+                switches.erase(switches.begin());
-+                applyLive(kResolution);
++                const Step st = steps.front();
++                steps.erase(steps.begin());
++                const int value = std::atoi(st.value.c_str());
++                if (st.key == "ssaa")
++                {
++                    s_settings.ssaa = value;
++                    applyLive(kResolution);
++                }
++                else if (st.key == "upscale")
++                    s_settings.upscale = value != 0;
++                else if (st.key == "sharp")
++                    s_settings.sharpness = std::clamp(value, 0, 8);
++                else if (st.key == "aa")
++                    s_settings.antiAlias = value != 0;
++                else if (st.key == "speed")
++                    s_settings.showSpeed = value != 0;
++                else if (st.key == "bilinear")
++                    GSGpuBackendSetForcedBilinear(value != 0);
++                else if (st.key == "sstex")
++                    GSGpuBackendSetSsaaTextures(value != 0);
++                else if (st.key == "promotion" || st.key == "lod0")
++                {
++                    static bool promotion = false, lod0 = false;
++                    (st.key == "promotion" ? promotion : lod0) = value != 0;
++                    GSGpuBackendSetHacks(promotion, lod0);
++                }
++                else if (st.key == "shot")
++                    s_pendingShot = st.value;
++                std::fprintf(stderr, "[menu-script] %.1f s: %s=%s\n", now, st.key.c_str(), st.value.c_str());
 +            }
 +        }
 +
@@ -7468,46 +8992,13 @@ index 0000000..36ea76e
 +            return;
 +        }
 +        s_openAnim = std::min(1.0f, s_openAnim + GetFrameTime() * 5.0f);
-+
-+        if (toggle || IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE) || padPressed(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))
-+        {
-+            setOpen(false);
-+            return;
-+        }
-+        int vertical = 0, horizontal = 0;
-+        if (keyRepeat(KEY_UP) || keyRepeat(KEY_W) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_UP))
-+            vertical = -1;
-+        if (keyRepeat(KEY_DOWN) || keyRepeat(KEY_S) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_DOWN))
-+            vertical = 1;
-+        if (keyRepeat(KEY_LEFT) || keyRepeat(KEY_A) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_LEFT))
-+            horizontal = -1;
-+        if (keyRepeat(KEY_RIGHT) || keyRepeat(KEY_D) || padPressed(GAMEPAD_BUTTON_LEFT_FACE_RIGHT))
-+            horizontal = 1;
-+        if (vertical == 0)
-+            vertical = stickRepeat(GAMEPAD_AXIS_LEFT_Y);
-+        if (horizontal == 0)
-+            horizontal = stickRepeat(GAMEPAD_AXIS_LEFT_X);
-+        if (vertical != 0)
-+            s_selected = (s_selected + vertical + kItemCount) % kItemCount;
-+        const bool confirm = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_X) ||
-+                             padPressed(GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
-+        if (s_selected == kBack)
-+        {
-+            if (confirm)
-+                setOpen(false);
-+            return;
-+        }
-+        if (horizontal != 0)
-+            change(s_selected, horizontal);
-+        else if (confirm)
-+            change(s_selected, 0);
++        handleMenuInput(toggle);
 +    }
 +
 +    void draw(PS2Runtime &)
 +    {
 +        const float W = static_cast<float>(GetScreenWidth());
-+        const float H = static_cast<float>(GetScreenHeight());
-+        const float u = std::max(0.5f, H / 1080.0f);
++        const float u = unit();
 +
 +        if (s_settings.showSpeed)
 +        {
@@ -7517,156 +9008,67 @@ index 0000000..36ea76e
 +            const Vector2 m = measure(buf, size);
 +            const float x = W - m.x - 22.0f * u, y = 14.0f * u;
 +            DrawRectangleRounded(Rectangle{x - 10.0f * u, y - 4.0f * u, m.x + 20.0f * u, m.y + 8.0f * u}, 0.4f, 6, Color{0, 0, 0, 140});
-+            text(buf, x, y, size, s_vps >= 58.0f ? Color{150, 235, 160, 255} : Color{255, 214, 120, 255});
++            text(buf, x, y, size, s_vps >= 58.0f ? Color{150, 235, 160, 255} : kWarn);
 +        }
 +
++        if (!s_pendingShot.empty())
++        {
++            rlDrawRenderBatchActive(); // draws still batched would be missing from the read-back
++            TakeScreenshot(s_pendingShot.c_str()); // the finished frame, before EndDrawing swaps it away
++            s_pendingShot.clear();
++        }
 +        if (s_openAnim <= 0.0f)
 +            return;
-+        const float a = s_openAnim;
++        drawMenu(s_openAnim);
++    }
 +
-+        // Backdrop: the game dims into a deep blue night.
-+        DrawRectangleGradientV(0, 0, static_cast<int>(W), static_cast<int>(H), withAlpha(Color{8, 14, 40, 255}, 0.93f * a),
-+                               withAlpha(Color{0, 0, 8, 255}, 0.97f * a));
-+        // Ambient: slow translucent light columns and drifting squares.
-+        for (int i = 0; i < 9; ++i)
++    // ---- Boot shell entry points ----
++    void openInShell()
++    {
++        s_shellMode = true;
++        s_selected = 0;
++        s_openAnim = 1.0f;
++        s_open.store(true);
++    }
++
++    bool shellUpdate()
++    {
++        s_time += GetFrameTime();
++        if (IsKeyPressed(KEY_F11))
 +        {
-+            const float fi = static_cast<float>(i);
-+            const float x = W * (0.08f + 0.11f * fi) + std::sin(s_time * 0.15f + fi * 1.7f) * 40.0f * u;
-+            const float w = (18.0f + 10.0f * std::sin(fi * 2.3f)) * u;
-+            const float pulse = 0.5f + 0.5f * std::sin(s_time * 0.4f + fi);
-+            DrawRectangleGradientV(static_cast<int>(x), 0, static_cast<int>(w), static_cast<int>(H),
-+                                   withAlpha(Color{40, 80, 200, 255}, (0.02f + 0.05f * pulse) * a),
-+                                   withAlpha(Color{40, 80, 200, 255}, 0.0f));
++            s_settings.fullscreen = !s_settings.fullscreen;
++            applyLive(kFullscreen);
++            save();
 +        }
-+        for (int i = 0; i < 26; ++i)
-+        {
-+            const float fi = static_cast<float>(i);
-+            const float speed = 12.0f + std::fmod(fi * 7.3f, 18.0f);
-+            const float y = H - std::fmod(s_time * speed * u + fi * 97.0f * u, H + 60.0f * u);
-+            const float x = W * std::fmod(fi * 0.137f + 0.05f, 1.0f) + std::sin(s_time * 0.3f + fi) * 20.0f * u;
-+            const float sz = (4.0f + std::fmod(fi * 3.1f, 9.0f)) * u;
-+            DrawRectanglePro(Rectangle{x, y, sz, sz}, Vector2{sz * 0.5f, sz * 0.5f}, s_time * 20.0f + fi * 40.0f,
-+                             withAlpha(Color{120, 170, 255, 255}, 0.10f * a));
-+        }
++        if (!s_open.load())
++            return false;
++        handleMenuInput(false);
++        return s_open.load();
++    }
 +
-+        // Title
-+        const float left = W * 0.10f;
-+        const float titleSize = 46.0f * u;
-+        glowText("Configuração do Sistema", left, H * 0.08f, titleSize, withAlpha(kText, a), a);
-+        text("Bully  ·  PS2Recomp", left + 2.0f * u, H * 0.08f + titleSize * 1.12f, 22.0f * u, withAlpha(kTextDim, a));
-+        DrawRectangleGradientH(static_cast<int>(left), static_cast<int>(H * 0.08f + titleSize * 1.12f + 34.0f * u),
-+                               static_cast<int>(W * 0.78f), static_cast<int>(2.0f * u), withAlpha(kAccent, 0.85f * a),
-+                               withAlpha(kAccent, 0.0f));
++    void shellDraw()
++    {
++        drawMenu(1.0f);
++    }
 +
-+        // Items
-+        const float rowH = std::min(60.0f * u, H * 0.6f / static_cast<float>(kItemCount));
-+        const float top = H * 0.25f;
-+        const float itemSize = rowH * 0.48f;
-+        const float valueX = W * 0.52f;
-+        for (int i = 0; i < kItemCount; ++i)
-+        {
-+            const float y = top + rowH * static_cast<float>(i);
-+            const bool sel = i == s_selected;
-+            const float ty = y + (rowH - itemSize) * 0.5f;
-+            if (sel)
-+            {
-+                const float breathe = 0.75f + 0.25f * std::sin(s_time * 3.0f);
-+                DrawRectangleGradientH(static_cast<int>(left - 24.0f * u), static_cast<int>(y + rowH * 0.08f),
-+                                       static_cast<int>(W * 0.80f), static_cast<int>(rowH * 0.84f),
-+                                       withAlpha(Color{60, 110, 230, 255}, 0.38f * breathe * a), withAlpha(Color{60, 110, 230, 255}, 0.0f));
-+                DrawRectangle(static_cast<int>(left - 24.0f * u), static_cast<int>(y + rowH * 0.08f), static_cast<int>(4.0f * u),
-+                              static_cast<int>(rowH * 0.84f), withAlpha(kAccent, a));
-+            }
-+            const Color labelColor = withAlpha(sel ? kText : kTextDim, a);
-+            if (sel)
-+                glowText(itemLabel(i), left, ty, itemSize, labelColor, a);
-+            else
-+                text(itemLabel(i), left, ty, itemSize, labelColor);
-+            if (i == kBack)
-+                continue;
-+            if (startupOnly(i))
-+                text("*", left + measure(itemLabel(i), itemSize).x + 6.0f * u, ty, itemSize * 0.8f, withAlpha(kAccent, a));
++    void leaveShell()
++    {
++        s_shellMode = false;
++        s_open.store(false);
++        s_openAnim = 0.0f;
++        s_inputHold.store(20);
++        save();
++    }
 +
-+            float vx = valueX;
-+            if (sel)
-+            {
-+                // ◀ value ▶ arrows (drawn: the font has no arrow glyphs)
-+                const float cy = ty + itemSize * 0.55f, s = itemSize * 0.22f;
-+                DrawTriangle(Vector2{vx - 26.0f * u, cy}, Vector2{vx - 26.0f * u + s * 1.4f, cy + s}, Vector2{vx - 26.0f * u + s * 1.4f, cy - s}, withAlpha(kAccent, a));
-+            }
-+            float valueEnd = vx;
-+            if (i == kSharpness || i == kVolume)
-+            {
-+                const int level = i == kSharpness ? s_settings.sharpness : s_settings.volume / 10;
-+                const int levels = i == kSharpness ? 8 : 10;
-+                const float bw = 18.0f * u, gap = 5.0f * u, bh = itemSize * 0.62f;
-+                for (int b = 0; b < levels; ++b)
-+                {
-+                    const Rectangle r{vx + b * (bw + gap), ty + (itemSize - bh) * 0.55f, bw, bh};
-+                    if (b < level)
-+                        DrawRectangleRec(r, withAlpha(sel ? kText : kTextDim, a));
-+                    else
-+                        DrawRectangleLinesEx(r, 1.5f * u, withAlpha(kTextDim, 0.6f * a));
-+                }
-+                valueEnd = vx + levels * (bw + gap);
-+                char buf[16];
-+                if (i == kVolume)
-+                    std::snprintf(buf, sizeof(buf), "%d%%", s_settings.volume);
-+                else
-+                    std::snprintf(buf, sizeof(buf), "%d", s_settings.sharpness);
-+                text(buf, valueEnd + 10.0f * u, ty, itemSize, labelColor);
-+                valueEnd += 10.0f * u + measure(buf, itemSize).x;
-+            }
-+            else
-+            {
-+                const std::string v = itemValue(i);
-+                text(v.c_str(), vx, ty, itemSize, labelColor);
-+                valueEnd = vx + measure(v.c_str(), itemSize).x;
-+            }
-+            if (sel)
-+            {
-+                const float cx = valueEnd + 14.0f * u, cy = ty + itemSize * 0.55f, s = itemSize * 0.22f;
-+                DrawTriangle(Vector2{cx + s * 1.4f, cy}, Vector2{cx, cy - s}, Vector2{cx, cy + s}, withAlpha(kAccent, a));
-+            }
-+        }
++    std::string lastDisc()
++    {
++        return s_settings.lastDisc;
++    }
 +
-+        // Notes
-+        const float noteY = top + rowH * static_cast<float>(kItemCount) + 18.0f * u;
-+        const float noteSize = 21.0f * u;
-+        text("* vale na próxima vez que o jogo abrir", left, noteY, noteSize, withAlpha(kTextDim, a));
-+        if (pendingRestart())
-+            text("Reinicie o jogo para aplicar as opções marcadas com *.", left, noteY + noteSize * 1.4f, noteSize,
-+                 withAlpha(Color{255, 214, 120, 255}, a));
-+        else if (s_selected == kResolution && !s_startup.gpu)
-+            text("A resolução só muda com o renderizador da placa de vídeo.", left, noteY + noteSize * 1.4f, noteSize,
-+                 withAlpha(Color{255, 214, 120, 255}, a));
-+
-+        // Button guide (PS2 style: cross confirms, circle goes back)
-+        const float gy = H - 70.0f * u;
-+        const float gs = 22.0f * u;
-+        float gx = left;
-+        const auto cross = [&](float x, float y)
-+        {
-+            const float r = gs * 0.55f;
-+            DrawCircleLinesV(Vector2{x + r, y + gs * 0.55f}, r, withAlpha(kText, a));
-+            DrawLineEx(Vector2{x + r * 0.45f, y + gs * 0.55f - r * 0.55f}, Vector2{x + r * 1.55f, y + gs * 0.55f + r * 0.55f}, 2.0f * u, withAlpha(Color{130, 170, 255, 255}, a));
-+            DrawLineEx(Vector2{x + r * 1.55f, y + gs * 0.55f - r * 0.55f}, Vector2{x + r * 0.45f, y + gs * 0.55f + r * 0.55f}, 2.0f * u, withAlpha(Color{130, 170, 255, 255}, a));
-+            return r * 2.0f;
-+        };
-+        const auto circle = [&](float x, float y)
-+        {
-+            const float r = gs * 0.55f;
-+            DrawCircleLinesV(Vector2{x + r, y + gs * 0.55f}, r, withAlpha(kText, a));
-+            DrawCircleLinesV(Vector2{x + r, y + gs * 0.55f}, r * 0.5f, withAlpha(Color{255, 120, 130, 255}, a));
-+            return r * 2.0f;
-+        };
-+        gx += cross(gx, gy) + 10.0f * u;
-+        text("Alterar  (Enter)", gx, gy, gs, withAlpha(kTextDim, a));
-+        gx += measure("Alterar  (Enter)", gs).x + 40.0f * u;
-+        gx += circle(gx, gy) + 10.0f * u;
-+        text("Voltar  (Esc)", gx, gy, gs, withAlpha(kTextDim, a));
-+        gx += measure("Voltar  (Esc)", gs).x + 40.0f * u;
-+        text("Setas: escolher e mudar     F2: abrir/fechar     F11: tela cheia", gx, gy, gs, withAlpha(kTextDim, a));
++    void setLastDisc(const std::string &path)
++    {
++        s_settings.lastDisc = path;
++        save();
 +    }
 +
 +    bool blocksGameInput()
@@ -7679,9 +9081,14 @@ index 0000000..36ea76e
 +        return s_open.load(std::memory_order_relaxed);
 +    }
 +
-+    bool keyboardMovesLeftStick()
++    bool widescreenEnabled()
 +    {
-+        return s_keyboardStick.load(std::memory_order_relaxed);
++        return s_widescreen.load(std::memory_order_relaxed);
++    }
++
++    bool antiAliasEnabled()
++    {
++        return s_settings.antiAlias;
 +    }
 +
 +    bool upscaleEnabled()
@@ -7704,17 +9111,18 @@ index 0000000..36ea76e
 +    }
 +}
 diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
-index 8590f14..f7c9311 100644
+index 8590f14..a532045 100644
 --- a/ps2xRuntime/src/lib/ps2_pad.cpp
 +++ b/ps2xRuntime/src/lib/ps2_pad.cpp
-@@ -1,5 +1,6 @@
+@@ -1,5 +1,7 @@
  #include "runtime/ps2_pad.h"
  #include "ps2_host_backend.h"
 +#include "ps2_options_menu.h"
++#include "ps2_controls.h"
  #include <cstring>
  
  namespace
-@@ -38,6 +39,9 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+@@ -38,86 +40,53 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
      data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
  
      uint16_t btns = 0xFFFFu;
@@ -7724,9 +9132,76 @@ index 8590f14..f7c9311 100644
      constexpr int kGamepad = 0;
      const bool useGamepad = IsGamepadAvailable(kGamepad);
      auto clearBit = [&btns](uint16_t mask)
-@@ -89,14 +93,27 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+     { btns &= ~mask; };
+ 
+-    if (useGamepad)
++    // Buttons from the bindings (options menu > Controles): keys and gamepad buttons together.
++    struct ButtonMap
+     {
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_UP))
+-            clearBit(PAD_UP);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_DOWN))
+-            clearBit(PAD_DOWN);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_LEFT))
+-            clearBit(PAD_LEFT);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_RIGHT))
+-            clearBit(PAD_RIGHT);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_DOWN))
+-            clearBit(PAD_CROSS);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))
+-            clearBit(PAD_CIRCLE);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_LEFT))
+-            clearBit(PAD_SQUARE);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_UP))
+-            clearBit(PAD_TRIANGLE);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_1))
+-            clearBit(PAD_L1);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_1))
+-            clearBit(PAD_R1);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_2))
+-            clearBit(PAD_L2);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_2))
+-            clearBit(PAD_R2);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_MIDDLE_RIGHT))
+-            clearBit(PAD_START);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_MIDDLE_LEFT))
+-            clearBit(PAD_SELECT);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_THUMB))
+-            clearBit(PAD_L3);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_THUMB))
+-            clearBit(PAD_R3);
++        Controls::Input input;
++        uint16_t mask;
++    };
++    static const ButtonMap kButtons[] = {
++        {Controls::kCross, PAD_CROSS}, {Controls::kCircle, PAD_CIRCLE}, {Controls::kSquare, PAD_SQUARE},
++        {Controls::kTriangle, PAD_TRIANGLE}, {Controls::kL1, PAD_L1}, {Controls::kR1, PAD_R1}, {Controls::kL2, PAD_L2},
++        {Controls::kR2, PAD_R2}, {Controls::kL3, PAD_L3}, {Controls::kR3, PAD_R3}, {Controls::kStart, PAD_START},
++        {Controls::kSelect, PAD_SELECT}, {Controls::kDpadUp, PAD_UP}, {Controls::kDpadDown, PAD_DOWN},
++        {Controls::kDpadLeft, PAD_LEFT}, {Controls::kDpadRight, PAD_RIGHT},
++    };
++    for (const ButtonMap &b : kButtons)
++        if (Controls::held(b.input, useGamepad))
++            clearBit(b.mask);
+ 
+-        float lx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_X);
+-        float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
+-        float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
+-        float ry = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
++    // Sticks: the gamepad's sticks, with the bound keys pushing them to the edge.
++    if (useGamepad)
++    {
++        const float lx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_X);
++        const float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
++        const float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
++        const float ry = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
+         data[6] = static_cast<uint8_t>(128 + lx * 127);
+         data[7] = static_cast<uint8_t>(128 + ly * 127);
+         data[4] = static_cast<uint8_t>(128 + rx * 127);
+         data[5] = static_cast<uint8_t>(128 + ry * 127);
      }
-     else
+-    else
++    const auto keyAxis = [](Controls::Input negative, Controls::Input positive, uint8_t &axis)
      {
 -        if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
 -            clearBit(PAD_UP);
@@ -7736,32 +9211,40 @@ index 8590f14..f7c9311 100644
 -            clearBit(PAD_LEFT);
 -        if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D))
 -            clearBit(PAD_RIGHT);
-+        const bool up = IsKeyDown(KEY_UP) || IsKeyDown(KEY_W);
-+        const bool down = IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S);
-+        const bool left = IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A);
-+        const bool right = IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D);
-+        if (OptionsMenu::keyboardMovesLeftStick())
-+        {
-+            // Walking in 3D games is on the left stick; the d-pad alone does not move the character.
-+            data[6] = left ? 0x00 : (right ? 0xFF : kPadStickCenter);
-+            data[7] = up ? 0x00 : (down ? 0xFF : kPadStickCenter);
-+        }
-+        else
-+        {
-+            if (up)
-+                clearBit(PAD_UP);
-+            if (down)
-+                clearBit(PAD_DOWN);
-+            if (left)
-+                clearBit(PAD_LEFT);
-+            if (right)
-+                clearBit(PAD_RIGHT);
-+        }
-         if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
-             clearBit(PAD_CROSS);
-         if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
+-        if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
+-            clearBit(PAD_CROSS);
+-        if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
+-            clearBit(PAD_CIRCLE);
+-        if (IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0))
+-            clearBit(PAD_SQUARE);
+-        if (IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1))
+-            clearBit(PAD_TRIANGLE);
+-        if (IsKeyDown(KEY_Q))
+-            clearBit(PAD_L1);
+-        if (IsKeyDown(KEY_E))
+-            clearBit(PAD_R1);
+-        if (IsKeyDown(KEY_LEFT_SHIFT))
+-            clearBit(PAD_L2);
+-        if (IsKeyDown(KEY_RIGHT_SHIFT))
+-            clearBit(PAD_R2);
+-        if (IsKeyDown(KEY_ENTER))
+-            clearBit(PAD_START);
+-        if (IsKeyDown(KEY_TAB))
+-            clearBit(PAD_SELECT);
+-    }
++        const bool neg = Controls::held(negative, false), pos = Controls::held(positive, false);
++        if (neg != pos)
++            axis = neg ? 0x00 : 0xFF;
++    };
++    keyAxis(Controls::kLeftLeft, Controls::kLeftRight, data[6]);
++    keyAxis(Controls::kLeftUp, Controls::kLeftDown, data[7]);
++    keyAxis(Controls::kRightLeft, Controls::kRightRight, data[4]);
++    keyAxis(Controls::kRightUp, Controls::kRightDown, data[5]);
+ 
+     data[2] = static_cast<uint8_t>(btns & 0xFF);
+     data[3] = static_cast<uint8_t>(btns >> 8);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..d052524 100644
+index e60e0ba..30f2b35 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,4 @@
@@ -7838,7 +9321,7 @@ index e60e0ba..d052524 100644
  
      constexpr uint32_t COP0_CAUSE_EXCCODE_MASK = 0x0000007Cu;
      constexpr uint32_t COP0_CAUSE_BD = 0x80000000u;
-@@ -377,6 +408,153 @@ namespace
+@@ -377,6 +408,272 @@ namespace
      }
  }
  
@@ -7910,10 +9393,96 @@ index e60e0ba..d052524 100644
 +}
 +)";
 +
++
++    // Edge anti-aliasing at the game image's own resolution (FXAA 3.11-style: luma edge detection, search along the
++    // edge, sub-pixel blend). Smooths the staircases of low-resolution HUD/texture art and geometry before upscaling.
++    const char *kFxaaFs = R"(#version 330
++in vec2 fragTexCoord;
++in vec4 fragColor;
++uniform sampler2D texture0;
++uniform vec2 texelSize;
++out vec4 finalColor;
++float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
++float lumaAt(vec2 uv) { return luma(texture(texture0, uv).rgb); }
++void main()
++{
++    vec2 uv = fragTexCoord;
++    vec3 rgbM = texture(texture0, uv).rgb;
++    float lM = luma(rgbM);
++    float lN = lumaAt(uv + vec2(0.0, -texelSize.y));
++    float lS = lumaAt(uv + vec2(0.0, texelSize.y));
++    float lW = lumaAt(uv + vec2(-texelSize.x, 0.0));
++    float lE = lumaAt(uv + vec2(texelSize.x, 0.0));
++    float lMin = min(lM, min(min(lN, lS), min(lW, lE)));
++    float lMax = max(lM, max(max(lN, lS), max(lW, lE)));
++    float range = lMax - lMin;
++    if (range < max(0.0312, lMax * 0.125))
++    {
++        finalColor = vec4(rgbM, 1.0);
++        return;
++    }
++    float lNW = lumaAt(uv + vec2(-texelSize.x, -texelSize.y));
++    float lNE = lumaAt(uv + vec2(texelSize.x, -texelSize.y));
++    float lSW = lumaAt(uv + vec2(-texelSize.x, texelSize.y));
++    float lSE = lumaAt(uv + vec2(texelSize.x, texelSize.y));
++    float edgeH = abs(-2.0 * lW + lNW + lSW) + 2.0 * abs(-2.0 * lM + lN + lS) + abs(-2.0 * lE + lNE + lSE);
++    float edgeV = abs(-2.0 * lN + lNW + lNE) + 2.0 * abs(-2.0 * lM + lW + lE) + abs(-2.0 * lS + lSW + lSE);
++    bool horz = edgeH >= edgeV;
++
++    float lAvg = (2.0 * (lN + lS + lW + lE) + (lNW + lNE + lSW + lSE)) / 12.0;
++    float subA = clamp(abs(lAvg - lM) / range, 0.0, 1.0);
++    float subB = (-2.0 * subA + 3.0) * subA * subA;
++    float subpix = subB * subB * 0.75;
++
++    float l1 = horz ? lN : lW;
++    float l2 = horz ? lS : lE;
++    float g1 = l1 - lM;
++    float g2 = l2 - lM;
++    bool steep1 = abs(g1) >= abs(g2);
++    float gradScaled = 0.25 * max(abs(g1), abs(g2));
++    float stepLen = horz ? texelSize.y : texelSize.x;
++    float lLocalAvg;
++    if (steep1) { stepLen = -stepLen; lLocalAvg = 0.5 * (l1 + lM); }
++    else { lLocalAvg = 0.5 * (l2 + lM); }
++    vec2 cur = uv;
++    if (horz) cur.y += stepLen * 0.5; else cur.x += stepLen * 0.5;
++    vec2 off = horz ? vec2(texelSize.x, 0.0) : vec2(0.0, texelSize.y);
++    vec2 uv1 = cur - off;
++    vec2 uv2 = cur + off;
++    float lEnd1 = lumaAt(uv1) - lLocalAvg;
++    float lEnd2 = lumaAt(uv2) - lLocalAvg;
++    bool reached1 = abs(lEnd1) >= gradScaled;
++    bool reached2 = abs(lEnd2) >= gradScaled;
++    const float kSteps[10] = float[](1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 4.0, 8.0);
++    for (int i = 0; i < 10; ++i)
++    {
++        if (reached1 && reached2)
++            break;
++        if (!reached1) { uv1 -= off * kSteps[i]; lEnd1 = lumaAt(uv1) - lLocalAvg; reached1 = abs(lEnd1) >= gradScaled; }
++        if (!reached2) { uv2 += off * kSteps[i]; lEnd2 = lumaAt(uv2) - lLocalAvg; reached2 = abs(lEnd2) >= gradScaled; }
++    }
++    float d1 = horz ? (uv.x - uv1.x) : (uv.y - uv1.y);
++    float d2 = horz ? (uv2.x - uv.x) : (uv2.y - uv.y);
++    bool dir1 = d1 < d2;
++    float dFinal = min(d1, d2);
++    float edgeLen = d1 + d2;
++    float pixOff = -dFinal / edgeLen + 0.5;
++    bool lMSmaller = lM < lLocalAvg;
++    bool correct = ((dir1 ? lEnd1 : lEnd2) < 0.0) != lMSmaller;
++    float finalOff = max(correct ? pixOff : 0.0, subpix);
++    vec2 fuv = uv;
++    if (horz) fuv.y += finalOff * stepLen; else fuv.x += finalOff * stepLen;
++    finalColor = vec4(texture(texture0, fuv).rgb, 1.0);
++}
++)";
++
 +    struct State
 +    {
 +        bool tried = false;
 +        bool enabled = false;
++        Shader fxaa{};
++        int fxaaTexel = -1;
++        RenderTexture2D aaTarget{};
 +        Shader catmullRom{};
 +        Shader rcas{};
 +        int crTexSize = -1, rcasTexSize = -1, rcasSharpness = -1;
@@ -7935,7 +9504,8 @@ index e60e0ba..d052524 100644
 +        st.tried = true;
 +        st.catmullRom = LoadShaderFromMemory(nullptr, kCatmullRomFs);
 +        st.rcas = LoadShaderFromMemory(nullptr, kRcasFs);
-+        if (!IsShaderValid(st.catmullRom) || !IsShaderValid(st.rcas))
++        st.fxaa = LoadShaderFromMemory(nullptr, kFxaaFs);
++        if (!IsShaderValid(st.catmullRom) || !IsShaderValid(st.rcas) || !IsShaderValid(st.fxaa))
 +        {
 +            std::fprintf(stderr, "[upscale] shaders failed to compile; plain bilinear stretch\n");
 +            return false;
@@ -7943,20 +9513,52 @@ index e60e0ba..d052524 100644
 +        st.crTexSize = GetShaderLocation(st.catmullRom, "texSize");
 +        st.rcasTexSize = GetShaderLocation(st.rcas, "texSize");
 +        st.rcasSharpness = GetShaderLocation(st.rcas, "sharpness");
++        st.fxaaTexel = GetShaderLocation(st.fxaa, "texelSize");
 +        st.enabled = true;
-+        std::fprintf(stderr, "[upscale] Catmull-Rom + FSR1 RCAS\n");
++        std::fprintf(stderr, "[upscale] FXAA + Catmull-Rom + FSR1 RCAS\n");
 +        return true;
 +    }
 +
-+    // Draws srcRect of tex into dstRect, upscaled when dstRect is larger. Must run between BeginDrawing/EndDrawing.
++    // Draws srcRect of tex into dstRect: edge anti-aliasing at the image's resolution (when on), then upscaled when
++    // dstRect is larger. Must run between BeginDrawing/EndDrawing.
 +    void draw(const Texture2D &tex, const Rectangle &srcRect, const Rectangle &dstRect)
 +    {
++        Texture2D source = tex;
++        Rectangle sRect = srcRect;
++        if (OptionsMenu::antiAliasEnabled() && ready())
++        {
++            State &st = state();
++            const int aw = static_cast<int>(srcRect.width + 0.5f), ah = static_cast<int>(srcRect.height + 0.5f);
++            if (aw > 0 && ah > 0)
++            {
++                if (st.aaTarget.id == 0u || st.aaTarget.texture.width != aw || st.aaTarget.texture.height != ah)
++                {
++                    if (st.aaTarget.id != 0u)
++                        UnloadRenderTexture(st.aaTarget);
++                    st.aaTarget = LoadRenderTexture(aw, ah);
++                    SetTextureFilter(st.aaTarget.texture, TEXTURE_FILTER_BILINEAR);
++                }
++                SetTextureFilter(tex, TEXTURE_FILTER_BILINEAR);
++                BeginTextureMode(st.aaTarget);
++                ClearBackground(BLACK);
++                const float texel[2] = {1.0f / static_cast<float>(tex.width), 1.0f / static_cast<float>(tex.height)};
++                BeginShaderMode(st.fxaa);
++                SetShaderValue(st.fxaa, st.fxaaTexel, texel, SHADER_UNIFORM_VEC2);
++                DrawTexturePro(tex, srcRect, Rectangle{0.0f, 0.0f, static_cast<float>(aw), static_cast<float>(ah)}, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++                EndShaderMode();
++                EndTextureMode();
++                source = st.aaTarget.texture;
++                // Render textures are stored bottom-up: a negative source height flips them back.
++                sRect = Rectangle{0.0f, 0.0f, static_cast<float>(aw), -static_cast<float>(ah)};
++            }
++        }
++        const float srcW = std::fabs(sRect.width), srcH = std::fabs(sRect.height);
 +        const int w = static_cast<int>(dstRect.width + 0.5f);
 +        const int h = static_cast<int>(dstRect.height + 0.5f);
-+        const bool larger = w > static_cast<int>(srcRect.width * 1.05f) || h > static_cast<int>(srcRect.height * 1.05f);
++        const bool larger = w > static_cast<int>(srcW * 1.05f) || h > static_cast<int>(srcH * 1.05f);
 +        if (!larger || w <= 0 || h <= 0 || !OptionsMenu::upscaleEnabled() || !ready())
 +        {
-+            DrawTexturePro(tex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++            DrawTexturePro(source, sRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
 +            return;
 +        }
 +        State &st = state();
@@ -7968,13 +9570,13 @@ index e60e0ba..d052524 100644
 +            st.target = LoadRenderTexture(w, h);
 +            SetTextureFilter(st.target.texture, TEXTURE_FILTER_POINT);
 +        }
-+        SetTextureFilter(tex, TEXTURE_FILTER_BILINEAR); // the Catmull-Rom taps rely on bilinear fetches
++        SetTextureFilter(source, TEXTURE_FILTER_BILINEAR); // the Catmull-Rom taps rely on bilinear fetches
 +        BeginTextureMode(st.target);
 +        ClearBackground(BLACK);
-+        const float texSize[2] = {static_cast<float>(tex.width), static_cast<float>(tex.height)};
++        const float texSize[2] = {static_cast<float>(source.width), static_cast<float>(source.height)};
 +        BeginShaderMode(st.catmullRom);
 +        SetShaderValue(st.catmullRom, st.crTexSize, texSize, SHADER_UNIFORM_VEC2);
-+        DrawTexturePro(tex, srcRect, Rectangle{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)}, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++        DrawTexturePro(source, sRect, Rectangle{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)}, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
 +        EndShaderMode();
 +        EndTextureMode();
 +
@@ -7992,7 +9594,7 @@ index e60e0ba..d052524 100644
  static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
  {
      static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
-@@ -388,7 +566,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -388,7 +685,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      static uint32_t s_lastHeight = 0u;
      static bool s_hasUploadedFrame = false;
      static std::vector<uint8_t> s_scratch;
@@ -8004,7 +9606,7 @@ index e60e0ba..d052524 100644
  
      const uint64_t currentTick = rt->eeScheduler().currentVSyncTick();
      // PS2X_PERF_LOG=1 prints guest vblanks/s against host frames/s every 5 s, so a
-@@ -446,10 +627,34 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -446,10 +746,34 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          s_lastPresentationTick = currentTick;
          s_hasLatchedInitialFrame = true;
      }
@@ -8042,7 +9644,7 @@ index e60e0ba..d052524 100644
          return;
      }
  
-@@ -466,11 +671,11 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -466,11 +790,11 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                                                     &sourceFbp,
                                                     &usedPreferredDisplaySource))
      {
@@ -8057,7 +9659,7 @@ index e60e0ba..d052524 100644
          s_lastWidth = outWidth;
          s_lastHeight = outHeight;
          s_hasUploadedFrame = true;
-@@ -532,10 +737,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -532,10 +856,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      std::fill(s_uploadBuffer.begin(), s_uploadBuffer.end(), 0u);
      if (!s_scratch.empty() && width != 0u && height != 0u)
      {
@@ -8071,7 +9673,7 @@ index e60e0ba..d052524 100644
          const size_t copyRowBytes = static_cast<size_t>(copyWidth) * 4u;
          for (uint32_t y = 0; y < copyHeight; ++y)
          {
-@@ -550,6 +755,32 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -550,6 +874,32 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          }
      }
  
@@ -8104,7 +9706,7 @@ index e60e0ba..d052524 100644
      UpdateTexture(tex, s_uploadBuffer.data());
      outWidth = width;
      outHeight = height;
-@@ -582,8 +813,8 @@ PS2Runtime::PS2Runtime()
+@@ -582,8 +932,8 @@ PS2Runtime::PS2Runtime()
      m_guestHeapLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
      m_guestHeapSuggestedBase = kGuestHeapDefaultBase;
      m_guestHeapConfigured = false;
@@ -8115,7 +9717,7 @@ index e60e0ba..d052524 100644
  }
  
  void PS2Runtime::setDebugUiCallbacks(DebugUiCallback initCallback,
-@@ -749,10 +980,153 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -749,10 +1099,153 @@ bool PS2Runtime::syncCoreSubsystems()
      }
  
      m_gs.init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
@@ -8272,7 +9874,7 @@ index e60e0ba..d052524 100644
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -763,14 +1137,19 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -763,14 +1256,19 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -8297,7 +9899,7 @@ index e60e0ba..d052524 100644
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -781,13 +1160,18 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -781,13 +1279,18 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -8320,7 +9922,7 @@ index e60e0ba..d052524 100644
      resetIop();
      m_vu0.reset();
      m_vu1.reset();
-@@ -799,6 +1183,7 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -799,6 +1302,7 @@ bool PS2Runtime::syncCoreSubsystems()
  
  bool PS2Runtime::initialize(const char *title)
  {
@@ -8328,7 +9930,7 @@ index e60e0ba..d052524 100644
      try
      {
          if (!m_memory.initialize())
-@@ -806,18 +1191,49 @@ bool PS2Runtime::initialize(const char *title)
+@@ -806,18 +1310,49 @@ bool PS2Runtime::initialize(const char *title)
              std::cerr << "Failed to initialize PS2 memory" << std::endl;
              return false;
          }
@@ -8379,7 +9981,7 @@ index e60e0ba..d052524 100644
          m_audioBackend.setAudioReady(IsAudioDeviceReady());
  #endif
          SetTargetFPS(60);
-@@ -1056,8 +1472,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1056,8 +1591,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
      {
          std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
          const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
@@ -8391,7 +9993,7 @@ index e60e0ba..d052524 100644
      }
  
      LoadedModule module;
-@@ -1092,6 +1509,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1092,6 +1628,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
                                        m_cpuContext.pc,
                                        elfCrc32,
                                        elfCrc32Valid);
@@ -8399,7 +10001,7 @@ index e60e0ba..d052524 100644
  
      RUNTIME_LOG("ELF file loaded successfully. Entry point: 0x" << std::hex << m_cpuContext.pc << std::dec);
      return true;
-@@ -1193,10 +1611,269 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
+@@ -1193,10 +1730,269 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
      return replaceFunction(address, func);
  }
  
@@ -8670,7 +10272,7 @@ index e60e0ba..d052524 100644
  }
  
  const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
-@@ -1221,6 +1898,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
+@@ -1221,6 +2017,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
  PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
  {
      pushDispatchPc(address);
@@ -8713,7 +10315,7 @@ index e60e0ba..d052524 100644
  
      uint32_t slot = 0u;
      if (generatedFunctionTableSlot(address, slot))
-@@ -1232,6 +1945,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
+@@ -1232,6 +2064,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
          }
      }
  
@@ -8728,7 +10330,7 @@ index e60e0ba..d052524 100644
      std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
                << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
                << " tableEnd=0x" << g_ps2RecompiledFunctionTableEnd
-@@ -1431,6 +2152,11 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
+@@ -1431,6 +2271,11 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
      }
  }
  
@@ -8740,7 +10342,7 @@ index e60e0ba..d052524 100644
  bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                                       R5900Context *ctx,
                                       uint32_t targetPc,
-@@ -1447,9 +2173,17 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1447,9 +2292,17 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      // this charge bounds straight-line call chains that have no local loop.
      if (m_eeScheduler && m_eeScheduler->checkpointDue(EeScheduler::kGuestDispatchCycles))
      {
@@ -8758,7 +10360,7 @@ index e60e0ba..d052524 100644
      if (!isCall)
      {
          if (!hasFunction(targetPc))
-@@ -1487,6 +2221,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1487,6 +2340,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      const uint32_t entryPc = ctx->pc;
      targetFn(rdram, ctx, this);
  
@@ -8774,7 +10376,7 @@ index e60e0ba..d052524 100644
      if (isStopRequested() || ctx->pc == 0u)
      {
          return false;
-@@ -1574,9 +2317,29 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
+@@ -1574,9 +2436,29 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
  
  void PS2Runtime::drainCompletedDmacHandlers(uint8_t *rdram)
  {
@@ -8788,12 +10390,12 @@ index e60e0ba..d052524 100644
 +        return;
 +    dispatching = true;
 +    struct Reset
-     {
--        ps2_syscalls::dispatchDmacHandlersForCause(rdram, this, cause);
++    {
 +        ~Reset() { dispatching = false; }
 +    } reset;
 +    for (;;)
-+    {
+     {
+-        ps2_syscalls::dispatchDmacHandlersForCause(rdram, this, cause);
 +        std::vector<uint32_t> causes = m_memory.consumeCompletedDmacCauses();
 +        if (causes.empty())
 +            break;
@@ -8806,7 +10408,7 @@ index e60e0ba..d052524 100644
      }
  }
  
-@@ -2259,6 +3022,8 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
+@@ -2259,6 +3141,8 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
                                           uint32_t tadr,
                                           uint32_t chcr)
  {
@@ -8815,7 +10417,7 @@ index e60e0ba..d052524 100644
      constexpr uint32_t D_PCR = 0x1000E020u;
      constexpr uint32_t D_STAT = 0x1000E010u;
      constexpr uint32_t GIF_TADR = 0x1000A030u;
-@@ -2317,7 +3082,12 @@ void PS2Runtime::postEeEvent(EeEvent event)
+@@ -2317,7 +3201,12 @@ void PS2Runtime::postEeEvent(EeEvent event)
  
  bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
  {
@@ -8829,7 +10431,7 @@ index e60e0ba..d052524 100644
  }
  
  [[noreturn]] void PS2Runtime::eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc)
-@@ -2464,14 +3234,17 @@ void PS2Runtime::run()
+@@ -2464,14 +3353,17 @@ void PS2Runtime::run()
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
      // A blank image to use as a framebuffer
@@ -8848,7 +10450,7 @@ index e60e0ba..d052524 100644
      {
          const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
          if (!asyncSetting || asyncSetting[0] != '0')
-@@ -2483,9 +3256,15 @@ void PS2Runtime::run()
+@@ -2483,9 +3375,15 @@ void PS2Runtime::run()
          }
      }
  
@@ -8864,7 +10466,7 @@ index e60e0ba..d052524 100644
          try
          {
              m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
-@@ -2537,33 +3316,48 @@ void PS2Runtime::run()
+@@ -2537,33 +3435,47 @@ void PS2Runtime::run()
                                                 << " vif=" << curVif
                                                 << std::endl);
  
@@ -8890,8 +10492,7 @@ index e60e0ba..d052524 100644
 +        const bool halfHeightField = presentWidth >= 512u * imageScale && presentHeight * 2u <= (DEFAULT_DISPLAY_HEIGHT + 32u) * imageScale;
 +        const float layoutHeight = halfHeightField ? srcHeight * 2.0f : srcHeight;
 +        // Widescreen: the game draws a 16:9 view into its 4:3 frame; show it at 16:9.
-+        static const bool s_wide = []() { const char *w = std::getenv("PS2X_WIDESCREEN"); return w && w[0] == '1'; }();
-+        const float layoutWidth = s_wide ? srcWidth * (4.0f / 3.0f) : srcWidth; // (16:9) / (4:3)
++        const float layoutWidth = OptionsMenu::widescreenEnabled() ? srcWidth * (4.0f / 3.0f) : srcWidth; // (16:9) / (4:3)
          const float screenWidth = static_cast<float>(GetScreenWidth());
          const float screenHeight = static_cast<float>(GetScreenHeight());
 -        const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
@@ -8919,6 +10520,264 @@ index e60e0ba..d052524 100644
  
          if (WindowShouldClose())
          {
+diff --git a/ps2xRuntime/src/lib/ps2_ui.cpp b/ps2xRuntime/src/lib/ps2_ui.cpp
+new file mode 100644
+index 0000000..4c67ba9
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_ui.cpp
+@@ -0,0 +1,168 @@
++#include "ps2_ui.h"
++
++#include <algorithm>
++#include <cmath>
++#include <vector>
++
++namespace Ps2Ui
++{
++    const Color kText = {222, 232, 255, 255};
++    const Color kTextDim = {122, 140, 178, 255};
++    const Color kAccent = {90, 150, 255, 255};
++    const Color kWarn = {255, 214, 120, 255};
++
++    namespace
++    {
++        const Color kGlow = {70, 130, 255, 255};
++        Font s_font{};
++        bool s_fontLoaded = false;
++    }
++
++    void loadFont()
++    {
++        if (s_fontLoaded)
++            return;
++        // Latin-1 so the Portuguese labels render (ç, ã, é, ...); the multiplication sign is U+00D7.
++        std::vector<int> codepoints;
++        for (int c = 32; c < 256; ++c)
++            codepoints.push_back(c);
++        const char *candidates[] = {"C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"};
++        for (const char *path : candidates)
++        {
++            if (!FileExists(path))
++                continue;
++            s_font = LoadFontEx(path, 72, codepoints.data(), static_cast<int>(codepoints.size()));
++            if (s_font.texture.id != 0)
++            {
++                SetTextureFilter(s_font.texture, TEXTURE_FILTER_BILINEAR);
++                s_fontLoaded = true;
++                break;
++            }
++        }
++    }
++
++    float unit()
++    {
++        return std::max(0.5f, static_cast<float>(GetScreenHeight()) / 1080.0f);
++    }
++
++    Color withAlpha(Color c, float a)
++    {
++        c.a = static_cast<unsigned char>(std::clamp(a, 0.0f, 1.0f) * static_cast<float>(c.a));
++        return c;
++    }
++
++    Vector2 measure(const char *t, float size)
++    {
++        return MeasureTextEx(s_fontLoaded ? s_font : GetFontDefault(), t, size, size * 0.02f);
++    }
++
++    void text(const char *t, float x, float y, float size, Color c)
++    {
++        DrawTextEx(s_fontLoaded ? s_font : GetFontDefault(), t, Vector2{x, y}, size, size * 0.02f, c);
++    }
++
++    void glowText(const char *t, float x, float y, float size, Color c, float glow)
++    {
++        const float r = size * 0.06f;
++        for (int i = 0; i < 8; ++i)
++        {
++            const float ang = static_cast<float>(i) * 0.785398f;
++            text(t, x + std::cos(ang) * r, y + std::sin(ang) * r, size, withAlpha(kGlow, 0.18f * glow * c.a / 255.0f));
++        }
++        text(t, x, y, size, c);
++    }
++
++    void backdrop(float a, float time)
++    {
++        const float W = static_cast<float>(GetScreenWidth());
++        const float H = static_cast<float>(GetScreenHeight());
++        const float u = unit();
++        DrawRectangleGradientV(0, 0, static_cast<int>(W), static_cast<int>(H), withAlpha(Color{8, 14, 40, 255}, 0.93f * a),
++                               withAlpha(Color{0, 0, 8, 255}, 0.97f * a));
++        for (int i = 0; i < 9; ++i)
++        {
++            const float fi = static_cast<float>(i);
++            const float x = W * (0.08f + 0.11f * fi) + std::sin(time * 0.15f + fi * 1.7f) * 40.0f * u;
++            const float w = (18.0f + 10.0f * std::sin(fi * 2.3f)) * u;
++            const float pulse = 0.5f + 0.5f * std::sin(time * 0.4f + fi);
++            DrawRectangleGradientV(static_cast<int>(x), 0, static_cast<int>(w), static_cast<int>(H),
++                                   withAlpha(Color{40, 80, 200, 255}, (0.02f + 0.05f * pulse) * a),
++                                   withAlpha(Color{40, 80, 200, 255}, 0.0f));
++        }
++        for (int i = 0; i < 26; ++i)
++        {
++            const float fi = static_cast<float>(i);
++            const float speed = 12.0f + std::fmod(fi * 7.3f, 18.0f);
++            const float y = H - std::fmod(time * speed * u + fi * 97.0f * u, H + 60.0f * u);
++            const float x = W * std::fmod(fi * 0.137f + 0.05f, 1.0f) + std::sin(time * 0.3f + fi) * 20.0f * u;
++            const float sz = (4.0f + std::fmod(fi * 3.1f, 9.0f)) * u;
++            DrawRectanglePro(Rectangle{x, y, sz, sz}, Vector2{sz * 0.5f, sz * 0.5f}, time * 20.0f + fi * 40.0f,
++                             withAlpha(Color{120, 170, 255, 255}, 0.10f * a));
++        }
++    }
++
++    float title(const char *t, const char *subtitle, float a)
++    {
++        const float W = static_cast<float>(GetScreenWidth());
++        const float H = static_cast<float>(GetScreenHeight());
++        const float u = unit();
++        const float left = W * 0.10f;
++        const float size = 46.0f * u;
++        glowText(t, left, H * 0.08f, size, withAlpha(kText, a), a);
++        text(subtitle, left + 2.0f * u, H * 0.08f + size * 1.12f, 22.0f * u, withAlpha(kTextDim, a));
++        const float lineY = H * 0.08f + size * 1.12f + 34.0f * u;
++        DrawRectangleGradientH(static_cast<int>(left), static_cast<int>(lineY), static_cast<int>(W * 0.78f),
++                               static_cast<int>(2.0f * u), withAlpha(kAccent, 0.85f * a), withAlpha(kAccent, 0.0f));
++        return lineY + 10.0f * u;
++    }
++
++    void selection(float x, float y, float w, float h, float a, float time)
++    {
++        const float u = unit();
++        const float breathe = 0.75f + 0.25f * std::sin(time * 3.0f);
++        DrawRectangleGradientH(static_cast<int>(x), static_cast<int>(y), static_cast<int>(w), static_cast<int>(h),
++                               withAlpha(Color{60, 110, 230, 255}, 0.38f * breathe * a), withAlpha(Color{60, 110, 230, 255}, 0.0f));
++        DrawRectangle(static_cast<int>(x), static_cast<int>(y), static_cast<int>(4.0f * u), static_cast<int>(h), withAlpha(kAccent, a));
++    }
++
++    void arrowLeft(float x, float cy, float s, Color c)
++    {
++        DrawTriangle(Vector2{x, cy}, Vector2{x + s * 1.4f, cy + s}, Vector2{x + s * 1.4f, cy - s}, c);
++    }
++
++    void arrowRight(float x, float cy, float s, Color c)
++    {
++        DrawTriangle(Vector2{x + s * 1.4f, cy}, Vector2{x, cy - s}, Vector2{x, cy + s}, c);
++    }
++
++    void buttonGuide(const char *confirm, const char *back, const char *extra, float a)
++    {
++        const float W = static_cast<float>(GetScreenWidth());
++        const float H = static_cast<float>(GetScreenHeight());
++        const float u = unit();
++        const float gy = H - 70.0f * u;
++        const float gs = 22.0f * u;
++        float gx = W * 0.10f;
++        const float r = gs * 0.55f;
++        if (confirm)
++        {
++            DrawCircleLinesV(Vector2{gx + r, gy + gs * 0.55f}, r, withAlpha(kText, a));
++            DrawLineEx(Vector2{gx + r * 0.45f, gy + gs * 0.55f - r * 0.55f}, Vector2{gx + r * 1.55f, gy + gs * 0.55f + r * 0.55f}, 2.0f * u, withAlpha(Color{130, 170, 255, 255}, a));
++            DrawLineEx(Vector2{gx + r * 1.55f, gy + gs * 0.55f - r * 0.55f}, Vector2{gx + r * 0.45f, gy + gs * 0.55f + r * 0.55f}, 2.0f * u, withAlpha(Color{130, 170, 255, 255}, a));
++            gx += r * 2.0f + 10.0f * u;
++            text(confirm, gx, gy, gs, withAlpha(kTextDim, a));
++            gx += measure(confirm, gs).x + 40.0f * u;
++        }
++        if (back)
++        {
++            DrawCircleLinesV(Vector2{gx + r, gy + gs * 0.55f}, r, withAlpha(kText, a));
++            DrawCircleLinesV(Vector2{gx + r, gy + gs * 0.55f}, r * 0.5f, withAlpha(Color{255, 120, 130, 255}, a));
++            gx += r * 2.0f + 10.0f * u;
++            text(back, gx, gy, gs, withAlpha(kTextDim, a));
++            gx += measure(back, gs).x + 40.0f * u;
++        }
++        if (extra)
++            text(extra, gx, gy, gs, withAlpha(kTextDim, a));
++    }
++}
+diff --git a/ps2xRuntime/src/lib/ps2_vfs.cpp b/ps2xRuntime/src/lib/ps2_vfs.cpp
+index aff25e6..80563c0 100644
+--- a/ps2xRuntime/src/lib/ps2_vfs.cpp
++++ b/ps2xRuntime/src/lib/ps2_vfs.cpp
+@@ -2,12 +2,15 @@
+ 
+ #include "runtime/ps2_memory.h"
+ #include "runtime/ps2_rom_device.h"
++#include "ps2_runtime.h"
++#include "ps2x/iop/iso9660_image.h"
+ 
+ #include <algorithm>
+ #include <chrono>
+ #include <cerrno>
+ #include <cstdio>
+ #include <cstring>
++#include <fstream>
+ #include <limits>
+ #include <utility>
+ 
+@@ -154,6 +157,27 @@ namespace
+ 
+ PS2Vfs::~PS2Vfs() = default;
+ 
++namespace
++{
++    // A cdrom0: file with no loose copy under the CD root: read it from the disc image (boot from an image).
++    bool readFromCdImage(const ps2x::iop::ParsedPs2Path &parsed, std::vector<uint8_t> &bytes)
++    {
++        const std::filesystem::path &image = PS2Runtime::getIoPaths().cdImage;
++        if (parsed.device != ps2x::iop::Ps2PathDevice::Cdrom || image.empty())
++            return false;
++        ps2x::iso9660::Entry entry;
++        if (!ps2x::iso9660::Image::shared().find(image, std::string(parsed.path), entry) || entry.directory)
++            return false;
++        std::ifstream file(image, std::ios::binary);
++        if (!file)
++            return false;
++        bytes.resize(entry.size);
++        file.seekg(static_cast<std::streamoff>(entry.lsn) * 2048);
++        file.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(entry.size));
++        return static_cast<size_t>(file.gcount()) == entry.size;
++    }
++}
++
+ int32_t PS2Vfs::open(std::string_view path, uint32_t flags, const PS2VfsMounts &mounts, const PS2RomDevice &rom)
+ {
+     const ps2x::iop::ParsedPs2Path parsed = ps2x::iop::parsePs2Path(path);
+@@ -183,6 +207,16 @@ int32_t PS2Vfs::open(std::string_view path, uint32_t flags, const PS2VfsMounts &
+         {
+             return -1;
+         }
++        std::vector<uint8_t> imageBytes;
++        if (!exists && (flags & PS2_FIO_O_RDWR) == PS2_FIO_O_RDONLY && readFromCdImage(parsed, imageBytes))
++        {
++            std::lock_guard<std::mutex> lock(m_mutex);
++            if (m_nextDescriptor < 3)
++                m_nextDescriptor = 3;
++            const int32_t descriptor = m_nextDescriptor++;
++            m_descriptors.emplace(descriptor, OpenDescriptor{std::make_unique<MemoryOpenFile>(std::move(imageBytes)), parsed.deviceName, std::string(path)});
++            return descriptor;
++        }
+ 
+         FILE *stream = std::fopen(hostPath.string().c_str(), hostMode(flags));
+         const uint32_t access = flags & PS2_FIO_O_RDWR;
+@@ -252,7 +286,17 @@ bool PS2Vfs::stat(std::string_view path, const PS2VfsMounts &mounts, const PS2Ro
+     std::error_code error;
+     const auto status = std::filesystem::status(hostPath, error);
+     if (error || !std::filesystem::exists(status))
+-        return false;
++    {
++        const std::filesystem::path &image = PS2Runtime::getIoPaths().cdImage;
++        ps2x::iso9660::Entry entry;
++        if (parsed.device != ps2x::iop::Ps2PathDevice::Cdrom || image.empty() ||
++            !ps2x::iso9660::Image::shared().find(image, std::string(parsed.path), entry))
++            return false;
++        result.directory = entry.directory;
++        result.size = entry.size;
++        result.readOnly = true;
++        return true;
++    }
+     result.directory = std::filesystem::is_directory(status);
+     if (!result.directory)
+     {
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 index f872edd..75a2600 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
@@ -10952,10 +12811,16 @@ index 0000000..73e8cf9
 +extern const Vu1RecompImage g_vu1RecompImages[];
 +extern const uint32_t g_vu1RecompImageCount;
 diff --git a/ps2xRuntime/src/main.cpp b/ps2xRuntime/src/main.cpp
-index 563bcbd..5ec5a9c 100644
+index 563bcbd..40ff2c8 100644
 --- a/ps2xRuntime/src/main.cpp
 +++ b/ps2xRuntime/src/main.cpp
-@@ -14,6 +14,12 @@
+@@ -1,4 +1,5 @@
+ #include "ps2_runtime.h"
++#include "ps2_boot_shell.h"
+ #include "games_database.h"
+ #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
+ #include "ps2_debug_panel.h"
+@@ -14,6 +15,12 @@
  #include <exception>
  #include <algorithm>
  #include <cstdlib>
@@ -10968,7 +12833,7 @@ index 563bcbd..5ec5a9c 100644
  
  #if defined(__ANDROID__)
  #include <android/log.h>
-@@ -92,8 +98,48 @@ namespace
+@@ -92,8 +99,48 @@ namespace
      }
  #endif
  
@@ -11017,10 +12882,73 @@ index 563bcbd..5ec5a9c 100644
          std::set_terminate([]()
                             {
                                 std::cerr << "[terminate] unhandled exception" << std::endl;
-@@ -220,6 +266,19 @@ int main(int argc, char *argv[])
+@@ -173,24 +220,30 @@ int main(int argc, char *argv[])
+ 
+     try
+     {
+-        std::filesystem::path pathObj = getExecutablePath(argc, argv);
+-
+-        std::string filePathStr = pathObj.string();
+-        std::string elfName = pathObj.filename().string();
+-        std::string normalizedId = normalizeGameId(elfName);
+-
+-        std::string windowTitle = "PS2-Recomp | ";
+-        const char *gameName = getGameName(normalizedId);
+-
+-#if !defined(PLATFORM_VITA)
+-        if (gameName)
++        // Without a boot ELF on the command line the program opens on its PS2-style shell (disc browser, system
++        // configuration); PS2X_SHELL=1 shows it even then.
++        const char *shellSetting = std::getenv("PS2X_SHELL");
++        const bool useShell = argc < 2 || (shellSetting && shellSetting[0] == '1');
++        std::string filePathStr;
++        std::string windowTitle = "PS2-Recomp";
++        if (!useShell)
+         {
+-            windowTitle += std::string(gameName) + " | " + elfName;
+-        }
+-        else
++            std::filesystem::path pathObj = getExecutablePath(argc, argv);
++            filePathStr = pathObj.string();
++            std::string elfName = pathObj.filename().string();
++            std::string normalizedId = normalizeGameId(elfName);
++            windowTitle = "PS2-Recomp | ";
++            const char *gameName = getGameName(normalizedId);
++#if !defined(PLATFORM_VITA)
++            if (gameName)
++            {
++                windowTitle += std::string(gameName) + " | " + elfName;
++            }
++            else
+ #endif
+-        {
+-            windowTitle += elfName;
++            {
++                windowTitle += elfName;
++            }
+         }
+ 
+         PS2Runtime runtime;
+@@ -220,11 +273,48 @@ int main(int argc, char *argv[])
              return 1;
          }
  
++        if (useShell)
++        {
++            BootShell::Start start;
++            if (!BootShell::run(runtime, start))
++            {
++                std::cout.flush();
++                std::cerr.flush();
++                std::_Exit(0);
++            }
++            filePathStr = start.elfPath;
++            PS2Runtime::IoPaths ioPaths = PS2Runtime::getIoPaths();
++            ioPaths.cdImage = std::filesystem::path(std::u8string(start.discPath.begin(), start.discPath.end()));
++            PS2Runtime::setIoPaths(ioPaths);
++            std::cout << "Using CD image: " << start.discPath << std::endl;
++        }
++        else
 +        // Optional disc image (argv[2] or PS2X_CD_IMAGE): CD reads on both the EE and IOP sides
 +        // then use the image's real LSNs instead of a virtual disc built from loose files.
 +        {
@@ -11037,3 +12965,16 @@ index 563bcbd..5ec5a9c 100644
          if (!runtime.loadELF(filePathStr))
          {
              std::cerr << "Failed to load ELF file: " << filePathStr << std::endl;
+             return 1;
+         }
++        if (useShell)
++        {
++            // Saves next to the program, not in the cache folder the boot ELF was extracted to (loadELF points the
++            // memory card at the ELF's folder).
++            PS2Runtime::IoPaths ioPaths = PS2Runtime::getIoPaths();
++            ioPaths.mcRoot = std::filesystem::path(filePathStr).parent_path().parent_path() / "memcard";
++            PS2Runtime::setIoPaths(ioPaths);
++        }
+ 
+         runtime.run();
+ 

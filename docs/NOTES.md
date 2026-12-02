@@ -653,3 +653,33 @@ despacho no runtime conforme o overlay residente.
   HUD (minimapa continua redondo; run333/run334). PS2X_WIDESCREEN=1 informa 16:9 ao jogo e mostra a saida esticada
   para 16:9 (largura x 4/3). No menu: "Formato da tela" (vale ao reabrir, o jogo le o tipo de TV no boot). Padrao
   sem arquivo de configuracao: 16:9.
+- Qualidade em resolucao alta (2026-12-02, run335-340): os "artefatos" do HUD (minimapa em degraus) aparecem no
+  2x mesmo sem ampliacao/RCAS; no 1x ampliado ficam lisos so porque o bilinear borra tudo. Testado sem efeito
+  visivel: backbuffer_promotion, disable_mipmaps (LOD0), super_sampled_textures, bilinear forcado (TEX1 reescrito:
+  111702 escritas de TEX1 em 10 s, so 632 com MMAG nearest -- o jogo ja filtra quase tudo). Ou seja, os degraus sao
+  a arte de baixa resolucao das texturas do HUD aparecendo. Caminhos reais: anti-aliasing pos-processo (FXAA/SMAA)
+  na passada da janela, nitidez padrao menor (o RCAS realca halos em texto), ou substituicao/ampliacao de texturas
+  (projeto grande). Ganchos de teste: PS2X_MENU_SCRIPT=<s>:<chave>=<valor>,... (ssaa, upscale, sharp, speed,
+  bilinear, sstex, promotion, lod0, shot=<arquivo.png>), tools/png_crop.py para recortar/ampliar capturas.
+- Suavizacao de bordas (2026-12-02): passada FXAA (estilo 3.11) na resolucao da imagem do jogo, antes da ampliacao
+  (Catmull-Rom + RCAS). Suaviza a borda do minimapa, o "+", o cone e as linhas do mapa (run342, recortes em
+  runs/textq); os degraus que sobram fazem parte da arte da textura. Menu: "Suavizacao de bordas" (ligada por
+  padrao); nitidez padrao 7 -> 4 (o RCAS forte realca contorno em texto). Script: aa=0|1.
+- Semaforos da apresentacao direta: um "GL terminou de ler" por quadro da janela acumulava esperas que so a proxima
+  copia do Vulkan consumia (sem limite com o jogo pausado) ate vkCreateSemaphore falhar e o jogo cair (run341). Agora
+  e um por copia, feito logo antes dela; se a criacao falhar, sincroniza direto (glFinish / wait_idle) e loga.
+  run342: 12 min com 90 s de pausa no menu, sem falha.
+- Shell de inicializacao no estilo do PS2 (2026-12-02, ps2_boot_shell.cpp): sem argumentos o programa abre num
+  menu principal (Navegador, Configuracao do Sistema, Sair). O Navegador procura .iso/.bin na pasta do programa, em
+  jogos/, na pasta do ultimo disco e no PS2X_CD_IMAGE; "Procurar arquivo..." abre o dialogo do Windows. Cada disco e
+  identificado pelo SYSTEM.CNF (BOOT2) e marcado "Pronto para jogar" so se o ponto de entrada do ELF tiver funcao
+  recompilada neste executavel. Iniciar extrai o ELF para cache/<ID>, monta a ISO e guarda last_disc no ini. Com o
+  ELF fora da pasta do jogo, os arquivos cdrom0: (modulos IRX do IOP, overlays FLO, etc.) agora vem da imagem quando
+  nao ha copia solta (iop_module_loader.cpp, ps2_vfs.cpp: open/stat); cartoes de memoria em memcard/ ao lado do .exe.
+  Com argumentos (ELF + ISO, como os scripts de teste) o shell nao aparece; PS2X_SHELL=1 forca. Teste:
+  PS2X_SHELL_AUTO=<s>:<acao>,... (up/down/left/right/ok/back/controls/shot=<png>); run343-347.
+- Controles (ps2_controls.cpp): pagina "Controles" no menu de opcoes com 24 entradas (botoes, direcional, os dois
+  analogicos), duas teclas e um botao de controle por entrada, captura por "pressione uma tecla", Backspace limpa,
+  "Restaurar padroes". Salvo como ctl_<nome>=tecla1,tecla2,botao no ini. Substitui a opcao "Setas e WASD controlam"
+  (WASD e setas ja vem no analogico esquerdo por padrao; IJKL no direito; direcional no teclado numerico).
+- Visual compartilhado (ps2_ui.cpp): fonte, brilho, fundo, barra de selecao e guia de botoes do menu e do shell.
