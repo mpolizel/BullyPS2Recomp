@@ -723,3 +723,30 @@ despacho no runtime conforme o overlay residente.
   flags (experimento, inexato) daria 6,4 ns: as flags custam ~10%. O custo restante esta espalhado pelo desenho
   atual (um par = ~85 instrucoes, estado em memoria); 60 vps (~5,8 ns) pede outro desenho do recompilador do VU1
   (registradores do VU em registradores do host atraves de blocos, flags so com leitor, tempo estatico).
+- Rodada 5 (2026-12-02): modo rapido no estilo do microVU do PCSX2 (padrao; PS2X_VU1_EXACT=1 volta ao exato, e o
+  modo de conferencia PS2X_VU1_RECOMP_CHECK sempre usa o exato). O gerador emite as duas variantes de cada imagem
+  (`<img>` e `<img>_fast`); o registro carrega os dois ponteiros.
+  - Esperas do pipeline calculadas na geracao, por bloco: registradores escritos antes do bloco contam como prontos;
+    dentro do bloco, `cyc += N` estatico. Nenhum tempo de prontidao e gravado em tempo de execucao (so a espera do
+    Q/FDIV e o XGKICK continuam dinamicos).
+  - Flags so onde alguem ve (compute_noflag_fast): observadores sao leitores de MAC, o slot depois do E-bit (as flags
+    passam ao proximo programa) e JR/JALR (destinos desconhecidos). De cada observador, cada caminho para tras no
+    grafo mantem os FMACs que encontra ate passar um a >= 4 pares de distancia. a91f: 660 de 753 FMACs sem entrada.
+  - Bug achado: desde o FMAC em linha (4ac0eb6) o classify nao reconhecia `fmacvFast<`, entao a analise de flags do
+    modo exato tambem estava desligada (0 de 0). Corrigido.
+  - Resultado (run379/run380): 7,1 -> 4,66 ns por ciclo na cutscene (~4,1 no gameplay); a thread do VU1 caiu de ~86%
+    para ~63-69% ocupada. Cutscene ~45 -> ~60 vps; gameplay ~33-38 -> ~48-60 vps. Imagem correta nas capturas.
+  - tools/vu1_measure.sh <nome> [s] [intervalo]: roda mudo com autopilot e imprime ns/ciclo e vps por 1000 vsyncs.
+- Resolucao 4x (2026-12-02, run382/run383): o paraLLEl-GS so tinha saida em 2x (as amostras extras do 8x/16x eram
+  so mediadas). Com 16x em grade ordenada cada pixel do PS2 tem 4x4 amostras; a saida nova (quad_resolution_scanout)
+  le uma amostra por pixel: 2560x1792 para 640x448. A ordem das amostras na VRAM segue o rasterizador (bits do
+  indice: y0, x0, y1, x1). Mudanca no paraLLEl-GS (fora do repo) em patches/parallel-gs-quad-scanout.patch; o
+  shader sample_circuit.frag vem pre-compilado em slangmosh.hpp e o checkout nao tem compilador (submodulos
+  glslang/shaderc vazios), entao tools/pgs_inject_sample_circuit.py compila com um glslangValidator qualquer (o do
+  emulador do Android SDK serve) e aponta o slangmosh.hpp para o SPIR-V novo. O modo vai na constante de
+  especializacao 2 (32 = 16 amostras em 4x), porque a reflexao pre-compilada so conhece as constantes 0-2.
+  - Runtime: PS2X_GS_SSAA=32 / menu "4x (2560x1792)" (padrao novo); imagem compartilhada com a janela 2560x2048.
+  - Janela menor que a imagem (ex.: 1440p): reducao por media de area (grade n x n de amostras bilineares por pixel)
+    em vez de um bilinear so, que serrilhava. Ou seja, o 4x vira supersampling no tamanho exato da tela.
+  - Velocidade: igual ao 2x (~50-60 vps no gameplay, RTX 5070). Ganho visivel moderado (texto, HUD e bordas mais
+    limpos); o limite agora e a resolucao das texturas do proprio jogo. super_sampled_textures: sem diferenca visivel.

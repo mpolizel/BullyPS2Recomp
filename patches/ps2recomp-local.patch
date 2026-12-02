@@ -5286,10 +5286,10 @@ index 9281d5f..3713b66 100644
          m_backend->WriteVram(psm, base, bw, x, y, value);
 diff --git a/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp
 new file mode 100644
-index 0000000..679cc4b
+index 0000000..3f93acf
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp
-@@ -0,0 +1,1050 @@
+@@ -0,0 +1,1055 @@
 +#include "runtime/gs/gs_gpu_backend.h"
 +
 +#include <atomic>
@@ -5309,7 +5309,8 @@ index 0000000..679cc4b
 +{
 +    uint32_t normalizeSsaa(long n)
 +    {
-+        for (uint32_t r : {16u, 8u, 4u, 2u})
++        // 32: 16x SSAA scanned out at 4x (every sample is an output pixel) instead of averaged down to 2x.
++        for (uint32_t r : {32u, 16u, 8u, 4u, 2u})
 +            if (n >= static_cast<long>(r))
 +                return r;
 +        return 1u;
@@ -5578,7 +5579,7 @@ index 0000000..679cc4b
 +            m_device.set_context(m_context);
 +            m_device.init_frame_contexts(4);
 +            ParallelGS::GSOptions options = {};
-+            options.super_sampling = static_cast<ParallelGS::SuperSampling>(ssaaSetting());
++            options.super_sampling = static_cast<ParallelGS::SuperSampling>(std::min(ssaaSetting(), 16u));
 +            // The options menu changes the rate while the game runs (~78 MB of VRAM for every sample count).
 +            options.dynamic_super_sampling = true;
 +            // PS2X_GS_SSAA_TEXTURES=1: textures rendered by the game (render targets) keep their samples too.
@@ -5594,7 +5595,8 @@ index 0000000..679cc4b
 +                m_feeder = std::thread([this]() { feederLoop(); });
 +            s_rawSink.store(this, std::memory_order_release);
 +            std::fprintf(stderr, "[gs-gpu] paraLLEl-GS on %s, SSAA x%u%s\n", m_device.get_gpu_properties().deviceName,
-+                         ssaaSetting(), ssaaSetting() >= 4u ? ", double-resolution scanout" : "");
++                         std::min(ssaaSetting(), 16u), ssaaSetting() == 32u ? ", quad-resolution scanout" :
++                                                       ssaaSetting() >= 4u ? ", double-resolution scanout" : "");
 +            return true;
 +        }
 +
@@ -5695,6 +5697,7 @@ index 0000000..679cc4b
 +            info.anti_blur = true;
 +            info.adapt_to_internal_horizontal_resolution = true;
 +            info.high_resolution_scanout = ssaaSetting() >= 4u;
++            info.quad_resolution_scanout = ssaaSetting() == 32u;
 +
 +            m_iface.flush();
 +            ParallelGS::ScanoutResult scan = m_iface.vsync(info);
@@ -5871,8 +5874,10 @@ index 0000000..679cc4b
 +            drainQueue();
 +            std::lock_guard<std::mutex> lock(m_mutex);
 +            m_iface.flush();
-+            m_iface.set_super_sampling_rate(static_cast<ParallelGS::SuperSampling>(rate), true, ssaaTexturesSetting());
-+            std::fprintf(stderr, "[gs-gpu] SSAA x%u%s%s\n", rate, rate >= 4u ? ", double-resolution scanout" : "",
++            m_iface.set_super_sampling_rate(static_cast<ParallelGS::SuperSampling>(std::min(rate, 16u)), true,
++                                            ssaaTexturesSetting());
++            std::fprintf(stderr, "[gs-gpu] SSAA x%u%s%s\n", std::min(rate, 16u),
++                         rate == 32u ? ", quad-resolution scanout" : rate >= 4u ? ", double-resolution scanout" : "",
 +                         ssaaTexturesSetting() ? ", super-sampled textures" : "");
 +        }
 +
@@ -6053,10 +6058,10 @@ index 0000000..679cc4b
 +                releaseGlReads();
 +                m_drawnSinceRelease = false;
 +            }
-+            // One image for the whole run, sized for the largest regular scanout (double resolution, which the menu
++            // One image for the whole run, sized for the largest regular scanout (quad resolution, which the menu
 +            // can switch to at any time): GL re-imports after a size change failed with GL_OUT_OF_MEMORY on NVIDIA,
 +            // so frames are copied into its top-left corner instead.
-+            const uint32_t capWidth = 1280u, capHeight = 1024u;
++            const uint32_t capWidth = 2560u, capHeight = 2048u;
 +            if (width > capWidth || height > capHeight)
 +                return; // a transient odd scanout (seen for a frame or two at mode changes): keep the last image
 +            if (!m_shared)
@@ -8382,10 +8387,10 @@ index 95f0c19..e113d4e 100644
      if (decodeEeTimerRegister(address, timerIndex, timerOffset))
 diff --git a/ps2xRuntime/src/lib/ps2_options_menu.cpp b/ps2xRuntime/src/lib/ps2_options_menu.cpp
 new file mode 100644
-index 0000000..5a769ce
+index 0000000..f30cd86
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/ps2_options_menu.cpp
-@@ -0,0 +1,734 @@
+@@ -0,0 +1,737 @@
 +#include "ps2_options_menu.h"
 +#include "ps2_controls.h"
 +#include "ps2_runtime.h"
@@ -8414,7 +8419,7 @@ index 0000000..5a769ce
 +        // ---- Settings ----
 +        struct Settings
 +        {
-+            int ssaa = 4;           // PS2X_GS_SSAA
++            int ssaa = 32;          // PS2X_GS_SSAA (32 = 4x scanout of 16x SSAA)
 +            bool gpu = true;        // PS2X_GS=gpu (startup)
 +            bool widescreen = true; // PS2X_WIDESCREEN (the game reads the TV type at boot)
 +            bool upscale = true;
@@ -8537,7 +8542,8 @@ index 0000000..5a769ce
 +                case 1: return "Original (640×448)";
 +                case 4: return "2× (1280×896)";
 +                case 8: return "2× com suavização 8×";
-+                default: return "2× com suavização 16×";
++                case 16: return "2× com suavização 16×";
++                default: return "4× (2560×1792)";
 +                }
 +            case kAspect: return st.widescreen ? "16:9 (widescreen)" : "4:3";
 +            case kRenderer: return st.gpu ? "Placa de vídeo (Vulkan)" : "Processador";
@@ -8594,12 +8600,14 @@ index 0000000..5a769ce
 +            {
 +            case kResolution:
 +            {
-+                static const int kRates[] = {1, 4, 8, 16};
++                // 32 = 16x SSAA scanned out at 4x (every sample becomes a pixel).
++                static const int kRates[] = {1, 4, 8, 16, 32};
++                constexpr int kCount = 5;
 +                int idx = 0;
-+                for (int i = 0; i < 4; ++i)
++                for (int i = 0; i < kCount; ++i)
 +                    if (kRates[i] == st.ssaa)
 +                        idx = i;
-+                idx = dir == 0 ? (idx + 1) % 4 : std::clamp(idx + step, 0, 3);
++                idx = dir == 0 ? (idx + 1) % kCount : std::clamp(idx + step, 0, kCount - 1);
 +                st.ssaa = kRates[idx];
 +                break;
 +            }
@@ -8833,7 +8841,7 @@ index 0000000..5a769ce
 +            const std::string key = line.substr(0, eq);
 +            const std::string rawValue = line.substr(eq + 1);
 +            const int value = std::atoi(rawValue.c_str());
-+            if (key == "resolution_ssaa") st.ssaa = (value >= 16) ? 16 : (value >= 8) ? 8 : (value >= 4) ? 4 : 1;
++            if (key == "resolution_ssaa") st.ssaa = (value >= 32) ? 32 : (value >= 16) ? 16 : (value >= 8) ? 8 : (value >= 4) ? 4 : 1;
 +            else if (key == "renderer_gpu") st.gpu = value != 0;
 +            else if (key == "widescreen") st.widescreen = value != 0;
 +            else if (key == "upscale") st.upscale = value != 0;
@@ -8858,7 +8866,7 @@ index 0000000..5a769ce
 +        if (const char *ssaa = std::getenv("PS2X_GS_SSAA"))
 +        {
 +            const int v = std::atoi(ssaa);
-+            st.ssaa = (v >= 16) ? 16 : (v >= 8) ? 8 : (v >= 4) ? 4 : 1;
++            st.ssaa = (v >= 32) ? 32 : (v >= 16) ? 16 : (v >= 8) ? 8 : (v >= 4) ? 4 : 1;
 +        }
 +        if (const char *wide = std::getenv("PS2X_WIDESCREEN"))
 +            st.widescreen = wide[0] == '1';
@@ -9254,7 +9262,7 @@ index 8590f14..a532045 100644
      data[2] = static_cast<uint8_t>(btns & 0xFF);
      data[3] = static_cast<uint8_t>(btns >> 8);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..30f2b35 100644
+index e60e0ba..fdb76bf 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,4 @@
@@ -9331,7 +9339,7 @@ index e60e0ba..30f2b35 100644
  
      constexpr uint32_t COP0_CAUSE_EXCCODE_MASK = 0x0000007Cu;
      constexpr uint32_t COP0_CAUSE_BD = 0x80000000u;
-@@ -377,6 +408,272 @@ namespace
+@@ -377,6 +408,315 @@ namespace
      }
  }
  
@@ -9406,6 +9414,29 @@ index e60e0ba..30f2b35 100644
 +
 +    // Edge anti-aliasing at the game image's own resolution (FXAA 3.11-style: luma edge detection, search along the
 +    // edge, sub-pixel blend). Smooths the staircases of low-resolution HUD/texture art and geometry before upscaling.
++    // Area-average reduction for an image larger than the window (4x scanout on a smaller screen): averages an n x n
++    // grid of bilinear taps over each output pixel's footprint (n = ceil(source texels per pixel)), so the extra
++    // samples become anti-aliasing instead of the aliasing a single bilinear tap gives.
++    const char *kDownscaleFs = R"(#version 330
++in vec2 fragTexCoord;
++in vec4 fragColor;
++uniform sampler2D texture0;
++uniform vec2 texSize;
++uniform vec2 ratio;
++out vec4 finalColor;
++void main()
++{
++    vec2 c = fragTexCoord * texSize;
++    ivec2 n = ivec2(clamp(ceil(ratio), vec2(1.0), vec2(6.0)));
++    vec2 stepv = ratio / vec2(n);
++    vec2 start = c - ratio * 0.5 + stepv * 0.5;
++    vec4 acc = vec4(0.0);
++    for (int y = 0; y < n.y; ++y)
++        for (int x = 0; x < n.x; ++x)
++            acc += texture(texture0, (start + vec2(x, y) * stepv) / texSize);
++    finalColor = vec4(acc.rgb / float(n.x * n.y), 1.0);
++}
++)";
 +    const char *kFxaaFs = R"(#version 330
 +in vec2 fragTexCoord;
 +in vec4 fragColor;
@@ -9496,6 +9527,8 @@ index e60e0ba..30f2b35 100644
 +        Shader catmullRom{};
 +        Shader rcas{};
 +        int crTexSize = -1, rcasTexSize = -1, rcasSharpness = -1;
++        Shader downscale{};
++        int dsTexSize = -1, dsRatio = -1;
 +        float sharpness = 1.0f;
 +        RenderTexture2D target{};
 +    };
@@ -9515,7 +9548,9 @@ index e60e0ba..30f2b35 100644
 +        st.catmullRom = LoadShaderFromMemory(nullptr, kCatmullRomFs);
 +        st.rcas = LoadShaderFromMemory(nullptr, kRcasFs);
 +        st.fxaa = LoadShaderFromMemory(nullptr, kFxaaFs);
-+        if (!IsShaderValid(st.catmullRom) || !IsShaderValid(st.rcas) || !IsShaderValid(st.fxaa))
++        st.downscale = LoadShaderFromMemory(nullptr, kDownscaleFs);
++        if (!IsShaderValid(st.catmullRom) || !IsShaderValid(st.rcas) || !IsShaderValid(st.fxaa) ||
++            !IsShaderValid(st.downscale))
 +        {
 +            std::fprintf(stderr, "[upscale] shaders failed to compile; plain bilinear stretch\n");
 +            return false;
@@ -9524,6 +9559,8 @@ index e60e0ba..30f2b35 100644
 +        st.rcasTexSize = GetShaderLocation(st.rcas, "texSize");
 +        st.rcasSharpness = GetShaderLocation(st.rcas, "sharpness");
 +        st.fxaaTexel = GetShaderLocation(st.fxaa, "texelSize");
++        st.dsTexSize = GetShaderLocation(st.downscale, "texSize");
++        st.dsRatio = GetShaderLocation(st.downscale, "ratio");
 +        st.enabled = true;
 +        std::fprintf(stderr, "[upscale] FXAA + Catmull-Rom + FSR1 RCAS\n");
 +        return true;
@@ -9566,6 +9603,20 @@ index e60e0ba..30f2b35 100644
 +        const int w = static_cast<int>(dstRect.width + 0.5f);
 +        const int h = static_cast<int>(dstRect.height + 0.5f);
 +        const bool larger = w > static_cast<int>(srcW * 1.05f) || h > static_cast<int>(srcH * 1.05f);
++        const bool smaller = w > 0 && h > 0 && (static_cast<float>(w) < srcW * 0.95f || static_cast<float>(h) < srcH * 0.95f);
++        if (smaller && !larger && ready())
++        {
++            State &st = state();
++            SetTextureFilter(source, TEXTURE_FILTER_BILINEAR);
++            const float texSize[2] = {static_cast<float>(source.width), static_cast<float>(source.height)};
++            const float ratio[2] = {srcW / dstRect.width, srcH / dstRect.height};
++            BeginShaderMode(st.downscale);
++            SetShaderValue(st.downscale, st.dsTexSize, texSize, SHADER_UNIFORM_VEC2);
++            SetShaderValue(st.downscale, st.dsRatio, ratio, SHADER_UNIFORM_VEC2);
++            DrawTexturePro(source, sRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++            EndShaderMode();
++            return;
++        }
 +        if (!larger || w <= 0 || h <= 0 || !OptionsMenu::upscaleEnabled() || !ready())
 +        {
 +            DrawTexturePro(source, sRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
@@ -9604,7 +9655,7 @@ index e60e0ba..30f2b35 100644
  static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
  {
      static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
-@@ -388,7 +685,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -388,7 +728,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      static uint32_t s_lastHeight = 0u;
      static bool s_hasUploadedFrame = false;
      static std::vector<uint8_t> s_scratch;
@@ -9616,7 +9667,7 @@ index e60e0ba..30f2b35 100644
  
      const uint64_t currentTick = rt->eeScheduler().currentVSyncTick();
      // PS2X_PERF_LOG=1 prints guest vblanks/s against host frames/s every 5 s, so a
-@@ -446,10 +746,34 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -446,10 +789,34 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          s_lastPresentationTick = currentTick;
          s_hasLatchedInitialFrame = true;
      }
@@ -9654,7 +9705,7 @@ index e60e0ba..30f2b35 100644
          return;
      }
  
-@@ -466,11 +790,11 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -466,11 +833,11 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                                                     &sourceFbp,
                                                     &usedPreferredDisplaySource))
      {
@@ -9669,7 +9720,7 @@ index e60e0ba..30f2b35 100644
          s_lastWidth = outWidth;
          s_lastHeight = outHeight;
          s_hasUploadedFrame = true;
-@@ -532,10 +856,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -532,10 +899,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      std::fill(s_uploadBuffer.begin(), s_uploadBuffer.end(), 0u);
      if (!s_scratch.empty() && width != 0u && height != 0u)
      {
@@ -9683,7 +9734,7 @@ index e60e0ba..30f2b35 100644
          const size_t copyRowBytes = static_cast<size_t>(copyWidth) * 4u;
          for (uint32_t y = 0; y < copyHeight; ++y)
          {
-@@ -550,6 +874,32 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -550,6 +917,32 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          }
      }
  
@@ -9716,7 +9767,7 @@ index e60e0ba..30f2b35 100644
      UpdateTexture(tex, s_uploadBuffer.data());
      outWidth = width;
      outHeight = height;
-@@ -582,8 +932,8 @@ PS2Runtime::PS2Runtime()
+@@ -582,8 +975,8 @@ PS2Runtime::PS2Runtime()
      m_guestHeapLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
      m_guestHeapSuggestedBase = kGuestHeapDefaultBase;
      m_guestHeapConfigured = false;
@@ -9727,7 +9778,7 @@ index e60e0ba..30f2b35 100644
  }
  
  void PS2Runtime::setDebugUiCallbacks(DebugUiCallback initCallback,
-@@ -749,10 +1099,153 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -749,10 +1142,153 @@ bool PS2Runtime::syncCoreSubsystems()
      }
  
      m_gs.init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
@@ -9884,7 +9935,7 @@ index e60e0ba..30f2b35 100644
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -763,14 +1256,19 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -763,14 +1299,19 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -9909,7 +9960,7 @@ index e60e0ba..30f2b35 100644
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -781,13 +1279,18 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -781,13 +1322,18 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -9932,7 +9983,7 @@ index e60e0ba..30f2b35 100644
      resetIop();
      m_vu0.reset();
      m_vu1.reset();
-@@ -799,6 +1302,7 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -799,6 +1345,7 @@ bool PS2Runtime::syncCoreSubsystems()
  
  bool PS2Runtime::initialize(const char *title)
  {
@@ -9940,7 +9991,7 @@ index e60e0ba..30f2b35 100644
      try
      {
          if (!m_memory.initialize())
-@@ -806,18 +1310,49 @@ bool PS2Runtime::initialize(const char *title)
+@@ -806,18 +1353,49 @@ bool PS2Runtime::initialize(const char *title)
              std::cerr << "Failed to initialize PS2 memory" << std::endl;
              return false;
          }
@@ -9960,9 +10011,9 @@ index e60e0ba..30f2b35 100644
 +            {
 +                m_gs.setRasterBackend(std::move(gpu));
 +                s_gpuGsActive = true;
-+                // Texture room for double resolution whatever the starting rate (the menu switches it live); the
-+                // window starts at the size of the starting image.
-+                s_fbScale = 2u;
++                // Texture room for quad resolution whatever the starting rate (the menu switches it live); the
++                // window starts at double size at most.
++                s_fbScale = 4u;
 +                s_windowScale = GSGpuBackendHighResolution() ? 2u : 1u;
 +            }
 +            else
@@ -9991,7 +10042,7 @@ index e60e0ba..30f2b35 100644
          m_audioBackend.setAudioReady(IsAudioDeviceReady());
  #endif
          SetTargetFPS(60);
-@@ -1056,8 +1591,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1056,8 +1634,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
      {
          std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
          const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
@@ -10003,7 +10054,7 @@ index e60e0ba..30f2b35 100644
      }
  
      LoadedModule module;
-@@ -1092,6 +1628,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1092,6 +1671,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
                                        m_cpuContext.pc,
                                        elfCrc32,
                                        elfCrc32Valid);
@@ -10011,7 +10062,7 @@ index e60e0ba..30f2b35 100644
  
      RUNTIME_LOG("ELF file loaded successfully. Entry point: 0x" << std::hex << m_cpuContext.pc << std::dec);
      return true;
-@@ -1193,10 +1730,269 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
+@@ -1193,10 +1773,269 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
      return replaceFunction(address, func);
  }
  
@@ -10282,7 +10333,7 @@ index e60e0ba..30f2b35 100644
  }
  
  const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
-@@ -1221,6 +2017,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
+@@ -1221,6 +2060,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
  PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
  {
      pushDispatchPc(address);
@@ -10325,7 +10376,7 @@ index e60e0ba..30f2b35 100644
  
      uint32_t slot = 0u;
      if (generatedFunctionTableSlot(address, slot))
-@@ -1232,6 +2064,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
+@@ -1232,6 +2107,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
          }
      }
  
@@ -10340,7 +10391,7 @@ index e60e0ba..30f2b35 100644
      std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
                << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
                << " tableEnd=0x" << g_ps2RecompiledFunctionTableEnd
-@@ -1431,6 +2271,11 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
+@@ -1431,6 +2314,11 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
      }
  }
  
@@ -10352,7 +10403,7 @@ index e60e0ba..30f2b35 100644
  bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                                       R5900Context *ctx,
                                       uint32_t targetPc,
-@@ -1447,9 +2292,17 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1447,9 +2335,17 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      // this charge bounds straight-line call chains that have no local loop.
      if (m_eeScheduler && m_eeScheduler->checkpointDue(EeScheduler::kGuestDispatchCycles))
      {
@@ -10370,7 +10421,7 @@ index e60e0ba..30f2b35 100644
      if (!isCall)
      {
          if (!hasFunction(targetPc))
-@@ -1487,6 +2340,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1487,6 +2383,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      const uint32_t entryPc = ctx->pc;
      targetFn(rdram, ctx, this);
  
@@ -10386,7 +10437,7 @@ index e60e0ba..30f2b35 100644
      if (isStopRequested() || ctx->pc == 0u)
      {
          return false;
-@@ -1574,9 +2436,29 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
+@@ -1574,9 +2479,29 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
  
  void PS2Runtime::drainCompletedDmacHandlers(uint8_t *rdram)
  {
@@ -10418,7 +10469,7 @@ index e60e0ba..30f2b35 100644
      }
  }
  
-@@ -2259,6 +3141,8 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
+@@ -2259,6 +3184,8 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
                                           uint32_t tadr,
                                           uint32_t chcr)
  {
@@ -10427,7 +10478,7 @@ index e60e0ba..30f2b35 100644
      constexpr uint32_t D_PCR = 0x1000E020u;
      constexpr uint32_t D_STAT = 0x1000E010u;
      constexpr uint32_t GIF_TADR = 0x1000A030u;
-@@ -2317,7 +3201,12 @@ void PS2Runtime::postEeEvent(EeEvent event)
+@@ -2317,7 +3244,12 @@ void PS2Runtime::postEeEvent(EeEvent event)
  
  bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
  {
@@ -10441,7 +10492,7 @@ index e60e0ba..30f2b35 100644
  }
  
  [[noreturn]] void PS2Runtime::eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc)
-@@ -2464,14 +3353,17 @@ void PS2Runtime::run()
+@@ -2464,14 +3396,17 @@ void PS2Runtime::run()
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
      // A blank image to use as a framebuffer
@@ -10460,7 +10511,7 @@ index e60e0ba..30f2b35 100644
      {
          const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
          if (!asyncSetting || asyncSetting[0] != '0')
-@@ -2483,9 +3375,15 @@ void PS2Runtime::run()
+@@ -2483,9 +3418,15 @@ void PS2Runtime::run()
          }
      }
  
@@ -10476,7 +10527,7 @@ index e60e0ba..30f2b35 100644
          try
          {
              m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
-@@ -2537,33 +3435,47 @@ void PS2Runtime::run()
+@@ -2537,33 +3478,47 @@ void PS2Runtime::run()
                                                 << " vif=" << curVif
                                                 << std::endl);
  
@@ -10498,7 +10549,7 @@ index e60e0ba..30f2b35 100644
          const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
 +        // A half-height field (e.g. 640x224 from interlaced FFMD=1 output) fills the same TV
 +        // height as a full 448-line frame, so lay it out at double height.
-+        const uint32_t imageScale = presentWidth >= 1024u ? 2u : 1u; // double-resolution scanout or not
++        const uint32_t imageScale = presentWidth >= 2048u ? 4u : presentWidth >= 1024u ? 2u : 1u; // scanout scale
 +        const bool halfHeightField = presentWidth >= 512u * imageScale && presentHeight * 2u <= (DEFAULT_DISPLAY_HEIGHT + 32u) * imageScale;
 +        const float layoutHeight = halfHeightField ? srcHeight * 2.0f : srcHeight;
 +        // Widescreen: the game draws a 16:9 view into its 4:3 frame; show it at 16:9.
@@ -11055,7 +11106,7 @@ index 0000000..932c6f5
 +    }
 +}
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index f19e281..3d44a19 100644
+index f19e281..946b3b4 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 @@ -1,10 +1,14 @@
@@ -11093,7 +11144,7 @@ index f19e281..3d44a19 100644
  namespace
  {
      constexpr uint8_t laneForComponent(uint32_t component)
-@@ -22,6 +37,197 @@ namespace
+@@ -22,6 +37,203 @@ namespace
      }
  }
  
@@ -11158,7 +11209,13 @@ index f19e281..3d44a19 100644
 +            h = (h ^ code[i]) * 1099511628211ull;
 +        for (uint32_t i = 0; i < g_vu1RecompImageCount; ++i)
 +            if (g_vu1RecompImages[i].hash == h)
-+                return g_vu1RecompImages[i].fn;
++            {
++                // The check mode compares against the interpreter cycle by cycle, so it needs the exact variant.
++                static const bool exact = std::getenv("PS2X_VU1_EXACT") != nullptr ||
++                                          std::getenv("PS2X_VU1_RECOMP_CHECK") != nullptr;
++                const Vu1RecompImage &img = g_vu1RecompImages[i];
++                return (exact || !img.fast) ? img.fn : img.fast;
++            }
 +        return nullptr;
 +    }
 +
@@ -11291,7 +11348,7 @@ index f19e281..3d44a19 100644
  void VU1Interpreter::addVfRead(InstructionUsage &usage, uint8_t reg, uint8_t lanes)
  {
      if (lanes == 0u)
-@@ -66,6 +272,8 @@ VU1Interpreter::VU1Interpreter(Unit unit)
+@@ -66,6 +278,8 @@ VU1Interpreter::VU1Interpreter(Unit unit)
  
  void VU1Interpreter::resetScheduler()
  {
@@ -11300,7 +11357,7 @@ index f19e281..3d44a19 100644
      m_flagPipeline = {};
      m_fdiv = {};
      m_efu = {};
-@@ -203,6 +411,14 @@ void VU1Interpreter::normalizeFmacResult(float *result, uint8_t dest,
+@@ -203,6 +417,14 @@ void VU1Interpreter::normalizeFmacResult(float *result, uint8_t dest,
          if ((dest & laneForComponent(component)) == 0u)
              continue;
  
@@ -11315,7 +11372,7 @@ index f19e281..3d44a19 100644
          long double exactResult = 0.0L;
          if (calculateFmacExactResult(component, exactResult))
          {
-@@ -229,7 +445,7 @@ bool VU1Interpreter::calculateFmacExactResult(uint32_t component,
+@@ -229,7 +451,7 @@ bool VU1Interpreter::calculateFmacExactResult(uint32_t component,
  
      const auto operand = [this](float value)
      {
@@ -11324,7 +11381,7 @@ index f19e281..3d44a19 100644
      };
      const auto vs = [&](uint32_t lane)
      {
-@@ -454,7 +670,7 @@ uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const
+@@ -454,7 +676,7 @@ uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const
          static constexpr uint8_t crossLeft[4] = {1u, 2u, 0u, 3u};
          static constexpr uint8_t crossRight[4] = {2u, 0u, 1u, 3u};
          const uint8_t leftComponent = op == 0x2Eu ? crossLeft[component] : static_cast<uint8_t>(component);
@@ -11333,7 +11390,7 @@ index f19e281..3d44a19 100644
          float right = 0.0f;
          if ((op >= 0x08u && op <= 0x0Fu) || (special >= 0x08u && special <= 0x0Fu))
          {
-@@ -478,6 +694,11 @@ uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const
+@@ -478,6 +700,11 @@ uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const
          }
  
          float product = left * right;
@@ -11345,7 +11402,7 @@ index f19e281..3d44a19 100644
          const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
          const uint8_t productFlags = normalizeFmacExactResult(product, exactProduct);
          // Product-sum instructions report Z/S/U/O from the add/subtract result
-@@ -531,8 +752,9 @@ void VU1Interpreter::updateFmacFlags(const uint8_t laneFlags[4], uint8_t dest,
+@@ -531,8 +758,9 @@ void VU1Interpreter::updateFmacFlags(const uint8_t laneFlags[4], uint8_t dest,
  
      *entry = {};
      entry->valid = true;
@@ -11356,7 +11413,7 @@ index f19e281..3d44a19 100644
      entry->mac = mac;
      entry->status = status;
      entry->extraSticky = extraSticky;
-@@ -570,8 +792,9 @@ void VU1Interpreter::queueFsset(uint16_t immediate)
+@@ -570,8 +798,9 @@ void VU1Interpreter::queueFsset(uint16_t immediate)
          {
              entry = {};
              entry.valid = true;
@@ -11367,7 +11424,7 @@ index f19e281..3d44a19 100644
              entry.status = static_cast<uint32_t>(immediate) & 0xFC0u;
              entry.writesSticky = true;
              return;
-@@ -589,8 +812,9 @@ void VU1Interpreter::queueClip(uint32_t clip)
+@@ -589,8 +818,9 @@ void VU1Interpreter::queueClip(uint32_t clip)
          {
              entry = {};
              entry.valid = true;
@@ -11378,7 +11435,7 @@ index f19e281..3d44a19 100644
              entry.clip = m_workingClip;
              entry.writesClip = true;
              return;
-@@ -613,8 +837,9 @@ void VU1Interpreter::queueFcset(uint32_t clip)
+@@ -613,8 +843,9 @@ void VU1Interpreter::queueFcset(uint32_t clip)
          {
              entry = {};
              entry.valid = true;
@@ -11389,7 +11446,7 @@ index f19e281..3d44a19 100644
              entry.clip = m_workingClip;
              entry.writesClip = true;
              return;
-@@ -628,7 +853,7 @@ void VU1Interpreter::queueQ(float value, uint32_t latency, uint32_t statusDi)
+@@ -628,7 +859,7 @@ void VU1Interpreter::queueQ(float value, uint32_t latency, uint32_t statusDi)
      uint32_t ignoredFlags = 0u;
      value = normalizeResult(value, ignoredFlags);
      m_fdiv.valid = true;
@@ -11398,7 +11455,7 @@ index f19e281..3d44a19 100644
      m_fdiv.value = value;
      m_fdiv.statusDi = statusDi & 0x30u;
  }
-@@ -642,7 +867,8 @@ void VU1Interpreter::queueP(float value, uint32_t latency)
+@@ -642,7 +873,8 @@ void VU1Interpreter::queueP(float value, uint32_t latency)
          if (!entry.valid)
          {
              entry.valid = true;
@@ -11408,7 +11465,7 @@ index f19e281..3d44a19 100644
              entry.value = value;
              // EFU throughput is one cycle shorter than result visibility.
              m_efuResourceReady = m_cycle + (latency > 0u ? latency - 1u : 0u);
-@@ -659,7 +885,8 @@ void VU1Interpreter::queueStore(uint32_t address, const uint32_t words[4], uint8
+@@ -659,7 +891,8 @@ void VU1Interpreter::queueStore(uint32_t address, const uint32_t words[4], uint8
          if (!store.valid)
          {
              store.valid = true;
@@ -11418,7 +11475,7 @@ index f19e281..3d44a19 100644
              store.address = address;
              store.laneMask = laneMask;
              std::copy(words, words + 4, store.words.begin());
-@@ -680,7 +907,8 @@ void VU1Interpreter::queueVfWrite(uint8_t reg, uint8_t laneMask,
+@@ -680,7 +913,8 @@ void VU1Interpreter::queueVfWrite(uint8_t reg, uint8_t laneMask,
          {
              write = {};
              write.valid = true;
@@ -11428,7 +11485,7 @@ index f19e281..3d44a19 100644
              write.sequence = ++m_nextWriteSequence;
              write.reg = reg;
              write.laneMask = laneMask;
-@@ -706,7 +934,8 @@ void VU1Interpreter::queueViWrite(uint8_t reg, int32_t value, uint32_t latency)
+@@ -706,7 +940,8 @@ void VU1Interpreter::queueViWrite(uint8_t reg, int32_t value, uint32_t latency)
          {
              write = {};
              write.valid = true;
@@ -11438,7 +11495,7 @@ index f19e281..3d44a19 100644
              write.sequence = ++m_nextWriteSequence;
              write.reg = reg;
              write.value = value;
-@@ -727,7 +956,8 @@ void VU1Interpreter::queueAccWrite(uint8_t laneMask, const float value[4], uint3
+@@ -727,7 +962,8 @@ void VU1Interpreter::queueAccWrite(uint8_t laneMask, const float value[4], uint3
          {
              write = {};
              write.valid = true;
@@ -11448,7 +11505,7 @@ index f19e281..3d44a19 100644
              write.sequence = ++m_nextWriteSequence;
              write.laneMask = laneMask;
              std::copy(value, value + 4, write.value.begin());
-@@ -744,11 +974,21 @@ void VU1Interpreter::queueAccWrite(uint8_t laneMask, const float value[4], uint3
+@@ -744,11 +980,21 @@ void VU1Interpreter::queueAccWrite(uint8_t laneMask, const float value[4], uint3
  
  void VU1Interpreter::commitReadyPipelines()
  {
@@ -11473,7 +11530,7 @@ index f19e281..3d44a19 100644
          if (entry.writesMac)
              m_state.mac = entry.mac;
          if (entry.writesStatus)
-@@ -757,35 +997,49 @@ void VU1Interpreter::commitReadyPipelines()
+@@ -757,35 +1003,49 @@ void VU1Interpreter::commitReadyPipelines()
              m_state.status = (m_state.status & 0xFF0u) | current | ((current | entry.extraSticky) << 6);
          }
          if (entry.writesSticky)
@@ -11536,7 +11593,7 @@ index f19e281..3d44a19 100644
          if (m_activeVuData && store.address + 16u <= m_activeVuDataSize)
          {
              uint32_t oldWords[4]{};
-@@ -798,12 +1052,18 @@ void VU1Interpreter::commitReadyPipelines()
+@@ -798,12 +1058,18 @@ void VU1Interpreter::commitReadyPipelines()
              std::memcpy(m_activeVuData + store.address, oldWords, sizeof(oldWords));
          }
          store = {};
@@ -11557,7 +11614,7 @@ index f19e281..3d44a19 100644
          for (uint32_t component = 0; component < 4u; ++component)
          {
              if ((write.laneMask & laneForComponent(component)) != 0u &&
-@@ -813,21 +1073,33 @@ void VU1Interpreter::commitReadyPipelines()
+@@ -813,21 +1079,33 @@ void VU1Interpreter::commitReadyPipelines()
              }
          }
          write = {};
@@ -11595,7 +11652,7 @@ index f19e281..3d44a19 100644
          for (uint32_t component = 0; component < 4u; ++component)
          {
              if ((write.laneMask & laneForComponent(component)) != 0u &&
-@@ -837,7 +1109,10 @@ void VU1Interpreter::commitReadyPipelines()
+@@ -837,7 +1115,10 @@ void VU1Interpreter::commitReadyPipelines()
              }
          }
          write = {};
@@ -11606,7 +11663,7 @@ index f19e281..3d44a19 100644
  }
  
  void VU1Interpreter::progressXgkick()
-@@ -914,11 +1189,51 @@ void VU1Interpreter::progressXgkick()
+@@ -914,11 +1195,51 @@ void VU1Interpreter::progressXgkick()
      }
  }
  
@@ -11658,7 +11715,7 @@ index f19e281..3d44a19 100644
      if (m_activeMemory)
          m_activeMemory->submitGifPacket(GifPathId::Path1, m_xgkick.packet.data(), m_xgkick.totalBytes);
      else if (m_activeGs)
-@@ -951,8 +1266,29 @@ void VU1Interpreter::advanceOneCycle()
+@@ -951,8 +1272,29 @@ void VU1Interpreter::advanceOneCycle()
  
  void VU1Interpreter::advanceTo(uint64_t targetCycle)
  {
@@ -11688,7 +11745,7 @@ index f19e281..3d44a19 100644
  }
  
  bool VU1Interpreter::pipelinesPending() const
-@@ -1620,10 +1956,195 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
+@@ -1620,10 +1962,195 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
      run(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
  }
  
@@ -11884,7 +11941,7 @@ index f19e281..3d44a19 100644
      m_activeVuData = vuData;
      m_activeVuDataSize = dataSize;
      m_activeGs = &gs;
-@@ -1631,6 +2152,27 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1631,6 +2158,27 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
  
      const int previousRoundingMode = std::fegetround();
      const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
@@ -11912,7 +11969,7 @@ index f19e281..3d44a19 100644
      const uint64_t budgetEnd = m_cycle + maxCycles;
      bool programEnded = false;
      while (m_cycle < budgetEnd && !m_stopRequested)
-@@ -1763,7 +2305,61 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1763,7 +2311,61 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
              queueViWrite(writtenVi, newVi, latency);
          }
  
@@ -11974,7 +12031,7 @@ index f19e281..3d44a19 100644
          if (writtenVi != 0u && decoded.lowerUsage.delaysNextBranchRead)
              recordViWriteForBranch(writtenVi, oldVi);
  
-@@ -1832,6 +2428,36 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1832,6 +2434,36 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
          m_pendingHaltD = false;
          m_pendingHaltT = false;
      }
@@ -12120,10 +12177,10 @@ index 6974254..104fd5f 100644
      // Upper opcode decoding (bits 5:0 of upper word)
 diff --git a/ps2xRuntime/src/lib/vu/vu1_recomp.h b/ps2xRuntime/src/lib/vu/vu1_recomp.h
 new file mode 100644
-index 0000000..77c1760
+index 0000000..5cb7b12
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/vu/vu1_recomp.h
-@@ -0,0 +1,839 @@
+@@ -0,0 +1,840 @@
 +// VU1 microcode recompiled to C++ (see tools/vu1_recomp.py). Generated programs run on a Vu1Rc context and
 +// reproduce VU1Interpreter exactly: register writes land immediately but every read stalls on the same
 +// per-register ready cycles, while Q, the flag pipeline and XGKICK keep real cycle timing. Arithmetic below is
@@ -12957,7 +13014,8 @@ index 0000000..77c1760
 +struct Vu1RecompImage
 +{
 +    uint64_t hash;
-+    Vu1RecompFn fn;
++    Vu1RecompFn fn;   // exact: cycle-accurate stalls and flag FIFO (PS2X_VU1_EXACT=1, and the check mode)
++    Vu1RecompFn fast; // per-block static stalls, flags only where observable (default)
 +};
 +
 +// Defined by the generated src/runner/vu1img_registry.cpp (empty when no image was recompiled).

@@ -52,8 +52,12 @@ class Pair:
 
 
 class Gen:
-    def __init__(self, code):
+    def __init__(self, code, fast=False):
         self.code = code
+        # Fast (PCSX2 microVU style) variant: pipeline stalls are computed per block at generation time (registers
+        # written before the block count as ready) and no ready cycles are tracked at runtime; flag entries are
+        # kept only for FMACs a MAC reader, a jump or the program's end can observe (compute_noflag_fast).
+        self.fast = fast
         self.flags_needed = True
         self.noflag = set()  # pcs whose FMAC flag entry is dropped (see compute_noflag)
 
@@ -468,6 +472,7 @@ class Gen:
             blk["k"] += 1
             return lres
         out.append(f"{ind}{{")
+        first_line = len(out)
         conds = []
         vf_lanes = {}
         for reg, mask in p.vf_reads:
@@ -484,6 +489,16 @@ class Gen:
         for k, (_, bit) in enumerate(LANES):
             if p.acc_read & bit and self.needs_check(blk, ("acc", k)):
                 conds.append(f"c.accRdy[{k}]")
+        if self.fast:
+            keys = [("vf", reg, k) for reg, mask in p.vf_reads if reg != 0
+                    for k, (_, bit) in enumerate(LANES) if mask & bit]
+            keys += [("vi", r) for r in p.vi_reads]
+            keys += [("acc", k) for k, (_, bit) in enumerate(LANES) if p.acc_read & bit]
+            stall = max([blk["r"].get(key, 0) - blk["t"] for key in keys] + [0])
+            if stall:
+                out.append(f"{ind}    cyc += {stall};")
+                blk["t"] += stall
+            conds = []
         for reg, lane_mask in grouped:
             out.append(f"{ind}    cyc = vu1rc::readyMax<{lane_mask}>(c.vfRdy[{reg}], cyc);")
         for x in dict.fromkeys(conds):
@@ -548,8 +563,28 @@ class Gen:
         out.append(f"{ind}    }}")
         out.append(f"{ind}    cyc += 1;")
         out.append(f"{ind}}}")
+        if self.fast:
+            # Ready cycles are static: record them for the rest of the block and drop the runtime stores.
+            t0 = blk["t"]
+            for key, (j, lat) in blk["w"].items():
+                if j == k_now:
+                    blk["r"][key] = t0 + lat
+            for i in range(first_line, len(out)):
+                out[i] = self.RDY_STORE.sub("", out[i])
+            blk["t"] += 1
         blk["k"] += 1
         return lres
+
+    RDY_STORE = re.compile(r" ?c\.(?:vfRdy\[\d+\]\[\d\]|viRdy\[\d+\]|accRdy\[\d\]) = cyc \+ \d+;")
+
+    @staticmethod
+    def new_blk():
+        return {"k": 0, "w": {}, "n": set(), "t": 0, "r": {}}
+
+    @staticmethod
+    def copy_blk(b):
+        return {"k": b["k"], "w": dict(b["w"]), "n": set(b["n"]), "t": b["t"], "r": dict(b["r"]),
+                **({"bk0": b["bk0"]} if "bk0" in b else {})}
 
     @staticmethod
     def merge_groups(name, funcs, targets, max_lines):
@@ -792,7 +827,7 @@ class Gen:
             tmp = []
         self.noflag = saved
         text = "\n".join(tmp)
-        pushes = ("vu1rc::fmacv<" in text or "vu1rc::fmac<" in text) and ((p.up >> 21) & 0xF) != 0
+        pushes = ("vu1rc::fmacvFast<" in text or "vu1rc::fmacv<" in text or "vu1rc::fmac<" in text) and ((p.up >> 21) & 0xF) != 0
         reader = branch = False
         if not p.ibit:
             op = (p.lower >> 25) & 0x7F
@@ -836,11 +871,66 @@ class Gen:
         self.noflag = {pc for pc, v in verdicts.items() if all(v)}
         return len(self.noflag), len(verdicts)
 
+    def compute_noflag_fast(self, targets):
+        """Keeps a flag entry only for FMACs whose MAC/STATUS some observer can see. Observers: MAC readers, the
+        E-bit delay slot (flags carry into the next program) and JR/JALR (their targets' predecessors are unknown).
+        From each observer, every backward path keeps the pushers it meets until it has passed one at least 4
+        pairs back: that one has committed whatever the stalls (every pair takes >= 1 cycle) and hides all older
+        ones. Predecessors: pc - 8 always (a superset is only more conservative) and each branch's delay slot for
+        its target. Dropped FMACs fold their sticky bits into the next kept entry (Vu1Rc::foldSticky)."""
+        cache = {}
+
+        def cls(pc):
+            if pc not in cache:
+                cache[pc] = self.classify(pc)
+            return cache[pc]
+
+        preds = {}
+        observers = []
+        for pc in range(0, 0x4000, 8):
+            p = self.pair_at(pc)
+            pushes, reader, branch, ebit = cls(pc)
+            if reader:
+                observers.append(pc)
+            if ebit:
+                observers.append((pc + 8) & 0x3FFF)
+            if p.ibit:
+                continue
+            op = (p.lower >> 25) & 0x7F
+            if op in (0x24, 0x25):
+                observers.append((pc + 8) & 0x3FFF)
+            if op in (0x20, 0x21, 0x28, 0x29, 0x2C, 0x2D, 0x2E, 0x2F):
+                preds.setdefault((pc + 8 + imm11(p.lower) * 8) & 0x3FFF, set()).add((pc + 8) & 0x3FFF)
+        keep = set()
+        for obs in observers:
+            # state: (pc, distance in pairs back from the observer, capped at 4)
+            seen = set()
+            stack = [(obs, 0)]
+            while stack:
+                pc, d = stack.pop()
+                if (pc, d) in seen:
+                    continue
+                seen.add((pc, d))
+                if d > 0 and cls(pc)[0]:
+                    keep.add(pc)
+                    if d >= 4:
+                        continue
+                nd = min(d + 1, 4)
+                prev = [pc - 8] if pc >= 8 else []
+                for q in prev + sorted(preds.get(pc, ())):
+                    stack.append((q, nd))
+        pushers = {pc for pc in range(0, 0x4000, 8) if cls(pc)[0]}
+        self.noflag = pushers - keep
+        return len(self.noflag), len(pushers)
+
     def generate(self, name):
         """One C++ function per basic block (small frames, cyc in a register) plus a dispatch loop. A block returns
         the next pc, 0x10000 | pc when the program ended (E-bit), or anything with c.unsupported set."""
         targets = self.block_starts()
-        dropped, fmacs = self.compute_noflag(targets)
+        if self.fast:
+            dropped, fmacs = self.compute_noflag_fast(targets)
+        else:
+            dropped, fmacs = self.compute_noflag(targets)
         print(f"{name}: flag entries dropped for {dropped} of {fmacs} FMAC pairs")
         funcs = []
         cur = None
@@ -861,7 +951,7 @@ class Gen:
                 cur.append(f"        c.cyc = cyc; return {next_pc:#x}u;")
                 cur.append("}")
 
-        blk = {"k": 0, "w": {}, "n": set()}
+        blk = self.new_blk()
         open_pc = None
         for pc in range(0, 0x4000, 8):
             p = self.pair_at(pc)
@@ -870,12 +960,12 @@ class Gen:
                     close_block(pc)
                 open_block(pc)
                 open_pc = pc
-                blk = {"k": 0, "w": {}, "n": set()}
+                blk = self.new_blk()
             if cur is None:
                 continue  # not reachable before the first block start
             out = cur
             if p.ebit:
-                inline = {"k": blk["k"], "w": dict(blk["w"]), "n": set(blk["n"])}
+                inline = self.copy_blk(blk)
                 lres = self.emit_pair(p, out, inline)
                 q = self.pair_at((pc + 8) & 0x3FFF)
                 qres = self.emit_pair(q, out, inline)
@@ -883,7 +973,7 @@ class Gen:
                     out.append(f"        c.cyc = cyc; c.unsupported = true; st.pc = {pc:#x}u; return {pc:#x}u; // branch at E-bit")
                     continue
                 out.append(f"        c.cyc = cyc; vu1rc::flush(c); st.pc = {(pc + 16) & 0x3FFF:#x}u; return 0x10000u | {(pc + 16) & 0x3FFF:#x}u;")
-                blk = {"k": 0, "w": {}, "n": set()}
+                blk = self.new_blk()
                 continue
             lres = self.emit_pair(p, out, blk)
             br = lres["branch"]
@@ -895,7 +985,7 @@ class Gen:
             if q.ebit:
                 out.append(f"        c.cyc = cyc; c.unsupported = true; st.pc = {pc:#x}u; return {pc:#x}u; // E-bit in delay slot")
                 continue
-            inline = {"k": blk["k"], "w": dict(blk["w"]), "n": set(blk["n"])}
+            inline = self.copy_blk(blk)
             qres = self.emit_pair(q, out, inline)
             if qres["branch"]:
                 out.append(f"        c.cyc = cyc; c.unsupported = true; st.pc = {pc:#x}u; return {pc:#x}u; // branch in delay slot")
@@ -908,7 +998,7 @@ class Gen:
                 out.append(f"        c.cyc = cyc; return {var} ? {target:#x}u : {after:#x}u;")
             else:
                 out.append(f"        c.cyc = cyc; return {var};")
-            blk = {"k": 0, "w": {}, "n": set()}
+            blk = self.new_blk()
         if cur is not None:
             close_block(0)
         funcs = [self.localize_ready(f) for f in funcs]
@@ -957,18 +1047,21 @@ def main():
                '#include "../lib/vu/vu1_recomp.h"', '',
                '#if defined(_MSC_VER)', '#pragma warning(disable: 4102 4189 4702)', '#endif', '']
         src.append(Gen(code).generate(name))
+        src.append("")
+        src.append(Gen(code, fast=True).generate(name + "_fast"))
         open(os.path.join(out_dir, name + ".cpp"), "w").write("\n".join(src) + "\n")
         entries.append((h, name))
         print("wrote", name)
     reg = ['// Generated by tools/vu1_recomp.py. Do not edit.', '#include "../lib/vu/vu1_recomp.h"', '']
     for h, name in entries:
         reg.append(f"uint32_t {name}(Vu1Rc &c, uint32_t pc);")
+        reg.append(f"uint32_t {name}_fast(Vu1Rc &c, uint32_t pc);")
     reg.append("")
     reg.append("const Vu1RecompImage g_vu1RecompImages[] = {")
     for h, name in entries:
-        reg.append(f"    {{0x{h:016x}ull, {name}}},")
+        reg.append(f"    {{0x{h:016x}ull, {name}, {name}_fast}},")
     if not entries:
-        reg.append("    {0, nullptr},")
+        reg.append("    {0, nullptr, nullptr},")
     reg.append("};")
     reg.append(f"const uint32_t g_vu1RecompImageCount = {len(entries)}u;")
     open(os.path.join(out_dir, "vu1img_registry.cpp"), "w").write("\n".join(reg) + "\n")
