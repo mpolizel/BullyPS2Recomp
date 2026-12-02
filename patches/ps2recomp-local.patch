@@ -12120,10 +12120,10 @@ index 6974254..104fd5f 100644
      // Upper opcode decoding (bits 5:0 of upper word)
 diff --git a/ps2xRuntime/src/lib/vu/vu1_recomp.h b/ps2xRuntime/src/lib/vu/vu1_recomp.h
 new file mode 100644
-index 0000000..f4b598e
+index 0000000..77c1760
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/vu/vu1_recomp.h
-@@ -0,0 +1,830 @@
+@@ -0,0 +1,839 @@
 +// VU1 microcode recompiled to C++ (see tools/vu1_recomp.py). Generated programs run on a Vu1Rc context and
 +// reproduce VU1Interpreter exactly: register writes land immediately but every read stalls on the same
 +// per-register ready cycles, while Q, the flag pipeline and XGKICK keep real cycle timing. Arithmetic below is
@@ -12467,7 +12467,9 @@ index 0000000..f4b598e
 +            commitQSlow(c);
 +    }
 +
-+    VU1RC_INLINE Vu1Rc::Flag &pushFlag(Vu1Rc &c)
++    // cyc: the issuing pair's cycle (generated code passes its local instead of storing c.cyc for every pair). The
++    // entry is not cleared: commits read only the fields its kinds name, and every pusher sets those.
++    VU1RC_INLINE Vu1Rc::Flag &pushFlag(Vu1Rc &c, uint64_t cyc)
 +    {
 +        // Generated code only commits where something reads flags/Q; keep the FIFO short meanwhile.
 +        if (c.flagCount >= Vu1Rc::kFlagRing - 8u)
@@ -12477,10 +12479,14 @@ index 0000000..f4b598e
 +            ++c.flagCount;
 +        else
 +            c.unsupported = true;
-+        f = {};
-+        f.rdy = c.cyc + 4u;
++        f.rdy = cyc + 4u;
 +        noteDue(c, f.rdy);
 +        return f;
++    }
++
++    VU1RC_INLINE Vu1Rc::Flag &pushFlag(Vu1Rc &c)
++    {
++        return pushFlag(c, c.cyc);
 +    }
 +
 +    // Stall for one register's lanes (mask: bit k = lane k, x first): the latest of their ready cycles and cyc.
@@ -12726,7 +12732,7 @@ index 0000000..f4b598e
 +    // the SSE result is the exact one and the flags are sign/zero of it. Anything else re-runs the out-of-line fmacv
 +    // (it recomputes from the same inputs, so the result and the flag entry are its own).
 +    template <Op op, uint8_t dest, bool keepFlags = true>
-+    VU1RC_INLINE __m128 fmacvFast(Vu1Rc &c, __m128 a, __m128 b, __m128 acc)
++    VU1RC_INLINE __m128 fmacvFast(Vu1Rc &c, uint64_t cyc, __m128 a, __m128 b, __m128 acc)
 +    {
 +        constexpr int dm = laneBits<dest>();
 +        __m128 r, prod = _mm_setzero_ps();
@@ -12747,7 +12753,10 @@ index 0000000..f4b598e
 +        if constexpr (op == Op::Madd || op == Op::Msub)
 +            edge |= edgeLanes(prod);
 +        if ((edge & dm) != 0)
++        {
++            c.cyc = cyc;
 +            return fmacv<op, dest, keepFlags>(c, a, b, acc);
++        }
 +        auto toMac = [](int m) { return static_cast<uint32_t>(((m & 1) << 3) | ((m & 2) << 1) | ((m & 4) >> 1) | ((m & 8) >> 3)); };
 +        const int sm = _mm_movemask_ps(r) & dm;
 +        const uint32_t status = sm ? 0x2u : 0u;
@@ -12759,7 +12768,7 @@ index 0000000..f4b598e
 +            c.foldSticky |= status | sticky;
 +            return r;
 +        }
-+        Vu1Rc::Flag &e = pushFlag(c);
++        Vu1Rc::Flag &e = pushFlag(c, cyc);
 +        e.mac = toMac(sm) << 4;
 +        e.status = status;
 +        e.sticky = sticky | c.foldSticky;
@@ -12789,7 +12798,7 @@ index 0000000..f4b598e
 +        return static_cast<int32_t>(scaled);
 +    }
 +
-+    VU1RC_INLINE void clip(Vu1Rc &c, const float fs[4], const float ft[4])
++    VU1RC_INLINE void clip(Vu1Rc &c, uint64_t cyc, const float fs[4], const float ft[4])
 +    {
 +        // +x/-x/+y/-y/+z/-z: |fs| beyond |ft.w| compared as sign-magnitude integers (denormal w counts as tiny).
 +        uint32_t wBits;
@@ -12803,7 +12812,7 @@ index 0000000..f4b598e
 +        const uint32_t flags = static_cast<uint32_t>((pos & 1) | ((neg & 1) << 1) | ((pos & 2) << 1) | ((neg & 2) << 2) |
 +                                                     ((pos & 4) << 2) | ((neg & 4) << 3));
 +        c.workingClip = ((c.workingClip << 6) | (flags & 0x3Fu)) & 0xFFFFFFu;
-+        Vu1Rc::Flag &e = pushFlag(c);
++        Vu1Rc::Flag &e = pushFlag(c, cyc);
 +        e.clip = c.workingClip;
 +        e.kinds = 8u;
 +    }
@@ -12865,9 +12874,9 @@ index 0000000..f4b598e
 +    }
 +
 +    // Stores become visible one cycle later; PATH1 copies of that boundary already see them.
-+    VU1RC_INLINE void store(Vu1Rc &c, uint32_t address, const float v[4], uint8_t dest)
++    VU1RC_INLINE void store(Vu1Rc &c, uint64_t cyc, uint32_t address, const float v[4], uint8_t dest)
 +    {
-+        kickCatchUp(c, c.cyc);
++        kickCatchUp(c, cyc);
 +        if (address + 16u > c.memSize)
 +            return;
 +        __m128 value = _mm_loadu_ps(v);
@@ -12880,9 +12889,9 @@ index 0000000..f4b598e
 +        _mm_storeu_ps(reinterpret_cast<float *>(c.mem + address), value);
 +    }
 +
-+    inline void storeInt(Vu1Rc &c, uint32_t address, int32_t vi, uint8_t dest)
++    inline void storeInt(Vu1Rc &c, uint64_t cyc, uint32_t address, int32_t vi, uint8_t dest)
 +    {
-+        kickCatchUp(c, c.cyc);
++        kickCatchUp(c, cyc);
 +        if (address + 16u > c.memSize)
 +            return;
 +        const uint32_t val = static_cast<uint32_t>(static_cast<uint16_t>(vi & 0xFFFF));

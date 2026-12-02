@@ -715,3 +715,11 @@ despacho no runtime conforme o overlay residente.
     volta ao despachante): 7,75 -> 7,1 ns. 300 linhas: 7,5; 3000: 7,1; o programa inteiro numa funcao (~30 mil
     linhas, VU1_RECOMP_MERGE=1): 40 ns (o MSVC desiste de otimizar).
   - Cutscene ~41 -> ~45-46 vps (run373). Para 60 vps falta chegar a ~5,8 ns por ciclo.
+- Rodada 4 (2026-12-02 noite): o relogio do par vai como argumento para fmacvFast/clip/store/storeInt e a gravacao de
+  c.cyc so fica nos pares que chamam outra coisa (1583 -> 222 de 2260 pares); entrada da fila de flags nao e mais
+  zerada. Exato (220 mil, 0 dif.), mas neutro: 7,1-7,25 ns por ciclo.
+- Diagnosticos: o programa a91f tem 532 KB de codigo de maquina (~235 bytes por par); com o FMAC rapido fora de linha
+  cai para 367 KB mas fica mais lento (8,5 ns), entao o cache de instrucoes nao e o limite principal. Sem registrar
+  flags (experimento, inexato) daria 6,4 ns: as flags custam ~10%. O custo restante esta espalhado pelo desenho
+  atual (um par = ~85 instrucoes, estado em memoria); 60 vps (~5,8 ns) pede outro desenho do recompilador do VU1
+  (registradores do VU em registradores do host atraves de blocos, flags so com leitor, tempo estatico).

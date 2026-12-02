@@ -112,7 +112,7 @@ class Gen:
             b_vec = lean(b_vec)
             nf = ", false" if p.pc in self.noflag else ""
             a_vec = lean(f"vu1rc::nv(st.vf[{fs}])")
-            out.append(f"            _mm_store_ps(R, vu1rc::fmacvFast<vu1rc::Op::{kind}, {dest}{nf}>(c, {a_vec}, {b_vec}, {acc_vec}));")
+            out.append(f"            _mm_store_ps(R, vu1rc::fmacvFast<vu1rc::Op::{kind}, {dest}{nf}>(c, cyc, {a_vec}, {b_vec}, {acc_vec}));")
 
         fmac_ops = {0: "Add", 1: "Sub", 2: "Madd", 3: "Msub", 6: "Mul"}
         if op < 0x1C and (op >> 2) in fmac_ops:  # bc forms (MAX/MINI handled below)
@@ -222,7 +222,7 @@ class Gen:
             if sp == 0x1F:  # CLIP
                 rd(fs, 0xE)
                 rd(ft, 0x1)
-                out.append(f"            vu1rc::clip(c, st.vf[{fs}], st.vf[{ft}]);")
+                out.append(f"            vu1rc::clip(c, cyc, st.vf[{fs}], st.vf[{ft}]);")
                 return None
             if sp in (0x2F, 0x30):
                 return None
@@ -263,7 +263,7 @@ class Gen:
         if op == 0x01:  # SQ
             rvi(it)
             p.vf_reads.append((fs, dest)) if fs else None
-            out.append(f"            vu1rc::store(c, vu1rc::addr(c, {vi(it)} + ({im})), st.vf[{fs}], {dest});")
+            out.append(f"            vu1rc::store(c, cyc, vu1rc::addr(c, {vi(it)} + ({im})), st.vf[{fs}], {dest});")
             return res
         if op == 0x04:  # ILW
             rvi(is_)
@@ -274,7 +274,7 @@ class Gen:
         if op == 0x05:  # ISW
             rvi(is_)
             rvi(it)
-            out.append(f"            vu1rc::storeInt(c, vu1rc::addr(c, {vi(is_)} + ({im})), {vi(it)}, {dest});")
+            out.append(f"            vu1rc::storeInt(c, cyc, vu1rc::addr(c, {vi(is_)} + ({im})), {vi(it)}, {dest});")
             return res
         if op in (0x08, 0x09):  # IADDIU / ISUBIU
             rvi(is_)
@@ -380,11 +380,11 @@ class Gen:
             rvi(it)
             p.vf_reads.append((fs, dest)) if fs else None
             if sp == 0x35:
-                out.append(f"            vu1rc::store(c, (static_cast<uint32_t>(static_cast<uint16_t>({vi(it)})) * 16u) & (c.memSize - 1u), st.vf[{fs}], {dest});")
+                out.append(f"            vu1rc::store(c, cyc, (static_cast<uint32_t>(static_cast<uint16_t>({vi(it)})) * 16u) & (c.memSize - 1u), st.vf[{fs}], {dest});")
                 out.append(f"            IV = static_cast<int16_t>({vi(it)} + 1);" if it else "            IV = 0;")
             else:
                 out.append(f"            IV = static_cast<int16_t>({vi(it)} - 1);" if it else "            IV = 0;")
-                out.append(f"            vu1rc::store(c, (static_cast<uint32_t>(static_cast<uint16_t>(IV)) * 16u) & (c.memSize - 1u), st.vf[{fs}], {dest});")
+                out.append(f"            vu1rc::store(c, cyc, (static_cast<uint32_t>(static_cast<uint16_t>(IV)) * 16u) & (c.memSize - 1u), st.vf[{fs}], {dest});")
             if it:
                 res["vi"] = (it, 1, True)
             return res
@@ -426,7 +426,7 @@ class Gen:
                 res["vi"] = (it, 4, False)
             else:
                 rvi(it)
-                out.append(f"            vu1rc::storeInt(c, (static_cast<uint32_t>(static_cast<uint16_t>({vi(is_)})) * 16u) & (c.memSize - 1u), {vi(it)}, {dest});")
+                out.append(f"            vu1rc::storeInt(c, cyc, (static_cast<uint32_t>(static_cast<uint16_t>({vi(is_)})) * 16u) & (c.memSize - 1u), {vi(it)}, {dest});")
             return res
         if sp in (0x68, 0x69):  # XTOP / XITOP
             out.append(f"            IV = static_cast<int32_t>(c.{'top' if sp == 0x68 else 'itop'} & 0x3FFu);")
@@ -491,7 +491,10 @@ class Gen:
         if p.fdiv:
             out.append(f"{ind}    if (c.qBusy && c.qRdy > cyc) cyc = c.qRdy;")
         body_text = "\n".join(body)
-        needs_ctx = "vu1rc::" in body_text or p.fdiv or p.reads_q or p.reads_flags or p.xgkick
+        # Helpers that take the pair's cycle as an argument (or ignore it) do not need c.cyc stored first.
+        cyc_free = ("Op", "fmacvFast", "clip", "store", "storeInt", "addr", "load", "nv", "nv1", "N", "floatToInt")
+        helpers = set(re.findall(r"vu1rc::(\w+)", body_text))
+        needs_ctx = bool(helpers - set(cyc_free)) or p.fdiv or p.reads_q or p.reads_flags or p.xgkick
         if needs_ctx:
             out.append(f"{ind}    c.cyc = cyc;")
         if p.reads_flags:
