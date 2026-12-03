@@ -2470,6 +2470,84 @@ index fb672b6..79926c2 100644
  
      private:
          CodeGenerator &m_codeGenerator;
+diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/ps2recomp/code_generator.h
+index 1bdf0f6..784ccf1 100644
+--- a/ps2xRecomp/include/ps2recomp/code_generator.h
++++ b/ps2xRecomp/include/ps2recomp/code_generator.h
+@@ -54,6 +54,7 @@ namespace ps2recomp
+         void setConfiguredJumpTables(const std::vector<JumpTable> &jumpTables);
+         void setResumeEntryTargets(const std::unordered_map<uint32_t, std::vector<uint32_t>> &resumeTargetsByOwner);
+         void setEmitInstructionComments(bool emitInstructionComments);
++        void setSwitchablePatches(const std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> &patches);
+         void setReporter(RecompilerReporter *reporter);
+ 
+         AnalysisResult collectInternalBranchTargets(const Function &function,
+@@ -69,6 +70,7 @@ namespace ps2recomp
+         const std::vector<Section>& m_sections;
+         BootstrapInfo m_bootstrapInfo;
+         bool m_emitInstructionComments = true;
++        std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> m_switchablePatches; // address -> (value, id)
+         RecompilerReporter *m_reporter = nullptr;
+         std::string m_currentFunctionName;
+ 
+diff --git a/ps2xRecomp/include/ps2recomp/types.h b/ps2xRecomp/include/ps2recomp/types.h
+index 9bd687d..52dbf36 100644
+--- a/ps2xRecomp/include/ps2recomp/types.h
++++ b/ps2xRecomp/include/ps2recomp/types.h
+@@ -186,6 +186,9 @@ namespace ps2recomp
+         bool patchCache = true;
+         std::vector<std::string> skipFunctions;
+         std::unordered_map<uint32_t, std::string> patches;
++        // [[patches.switchable]] address/value/id: both the original and the patched instruction are emitted, chosen at
++        // run time by ps2xRuntimePatchOn(id) (a non-control-flow instruction, or a call/branch replaced by a NOP).
++        std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> switchablePatches; // address -> (value, id)
+         std::vector<std::string> stubImplementations;
+         std::vector<std::string> entryPointHints;
+         std::unordered_map<uint32_t, uint32_t> mmioByInstructionAddress;
+diff --git a/ps2xRecomp/src/lib/code_generator.cpp b/ps2xRecomp/src/lib/code_generator.cpp
+index 68b0984..c69fb2f 100644
+--- a/ps2xRecomp/src/lib/code_generator.cpp
++++ b/ps2xRecomp/src/lib/code_generator.cpp
+@@ -151,6 +151,11 @@ namespace ps2recomp
+         }
+     }
+ 
++    void CodeGenerator::setSwitchablePatches(const std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> &patches)
++    {
++        m_switchablePatches = patches;
++    }
++
+     void CodeGenerator::setEmitInstructionComments(bool emitInstructionComments)
+     {
+         m_emitInstructionComments = emitInstructionComments;
+diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_manager.cpp
+index 97dc2dd..d1e63db 100644
+--- a/ps2xRecomp/src/lib/config_manager.cpp
++++ b/ps2xRecomp/src/lib/config_manager.cpp
+@@ -108,6 +108,23 @@ namespace ps2recomp
+             {
+                 const auto &patches = toml::find(data, "patches");
+ 
++                if (patches.contains("switchable") && patches.at("switchable").is_array())
++                {
++                    const auto readU32 = [](const toml::value &v, const char *key) -> uint32_t
++                    {
++                        const auto &f = v.at(key);
++                        if (f.is_string())
++                            return static_cast<uint32_t>(std::stoul(f.as_string(), nullptr, 0));
++                        return static_cast<uint32_t>(f.as_integer());
++                    };
++                    for (const auto &patch : toml::find(patches, "switchable").as_array())
++                    {
++                        if (patch.contains("address") && patch.contains("value") && patch.contains("id"))
++                            config.switchablePatches[readU32(patch, "address")] = {readU32(patch, "value"),
++                                                                                   readU32(patch, "id")};
++                    }
++                }
++
+                 if (patches.contains("instructions") && patches.at("instructions").is_array())
+                 {
+                     const auto &instPatches = toml::find(patches, "instructions").as_array();
 diff --git a/ps2xRecomp/src/lib/cop0_translator.cpp b/ps2xRecomp/src/lib/cop0_translator.cpp
 index 1823a39..1ebb5d9 100644
 --- a/ps2xRecomp/src/lib/cop0_translator.cpp
@@ -2494,6 +2572,80 @@ index 1823a39..1ebb5d9 100644
              case COP0_REG_ENTRYHI:
                  return fmt::format("ctx->cop0_entryhi = GPR_U32(ctx, {}) & 0xC00000FF;", rt);
              case COP0_REG_COMPARE:
+diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+index 3192e90..ab249ff 100644
+--- a/ps2xRecomp/src/lib/function_emitter.cpp
++++ b/ps2xRecomp/src/lib/function_emitter.cpp
+@@ -104,6 +104,7 @@ namespace ps2recomp
+         ss << "\n";
+ 
+         bool lastInstructionWasControlFlow = false;
++        bool usesRuntimePatch = false;
+ 
+         for (size_t i = 0; i < instructions.size(); ++i)
+         {
+@@ -152,6 +153,21 @@ namespace ps2recomp
+                         ss << "label_" << std::hex << delaySlot->address << std::dec << ":\n";
+                     }
+ 
++                    // Switchable patch replacing this branch/call with a NOP: when on, only the delay slot runs and
++                    // execution falls through to the next instruction.
++                    const auto switchIt = cg.m_switchablePatches.find(inst.address);
++                    const bool switchNop = switchIt != cg.m_switchablePatches.end() && switchIt->second.first == 0u &&
++                                           hasDecodedDelaySlot;
++                    if (switchNop)
++                    {
++                        usesRuntimePatch = true;
++                        ss << "    if (ps2xRuntimePatchOn(" << switchIt->second.second << "u)) {\n";
++                        ss << "    ctx->pc = 0x" << std::hex << delaySlot->address << "u;\n" << std::dec;
++                        ss << "    " << cg.translateInstruction(*delaySlot) << "\n";
++                        ss << "    ctx->pc = 0x" << std::hex << (delaySlot->address + 4u) << "u;\n" << std::dec;
++                        ss << "    } else {\n";
++                    }
++
+                     if (gifDmaKickPlan.valid &&
+                         gifDmaKickPlan.completesInDelaySlot &&
+                         gifDmaKickPlan.branchIndex == i &&
+@@ -169,6 +185,8 @@ namespace ps2recomp
+                     {
+                         ss << cg.handleBranchDelaySlots(inst, *delaySlot, function, analysisResult);
+                     }
++                    if (switchNop)
++                        ss << "    }\n";
+ 
+                     if (hasDecodedDelaySlot)
+                     {
+@@ -203,6 +221,21 @@ namespace ps2recomp
+                     ss << "    ctx->pc = 0x" << std::hex << inst.address << "u;\n"
+                        << std::dec;
+                     const MemoryAccessHint memoryHint = resolveMemoryAccessHint(inst, constantRegisters);
++                    const auto switchIt = cg.m_switchablePatches.find(inst.address);
++                    if (switchIt != cg.m_switchablePatches.end())
++                    {
++                        const Instruction patched = R5900Decoder().decodeInstruction(inst.address, switchIt->second.first);
++                        if (!patched.hasDelaySlot)
++                        {
++                            usesRuntimePatch = true;
++                            ss << "    if (ps2xRuntimePatchOn(" << switchIt->second.second << "u)) { "
++                               << cg.translateInstruction(patched, memoryHint) << " } else { ";
++                            ss << cg.translateInstruction(inst, memoryHint) << " }\n";
++                            updateConstantRegisters(inst, constantRegisters);
++                            constantRegisters.clear();
++                            continue;
++                        }
++                    }
+                     ss << "    " << cg.translateInstruction(inst, memoryHint);
+                     if (inst.isMmio)
+                     {
+@@ -234,6 +267,8 @@ namespace ps2recomp
+         }
+ 
+         ss << "}\n";
++        if (usesRuntimePatch)
++            return "extern \"C\" bool ps2xRuntimePatchOn(uint32_t id);\n" + ss.str();
+         return ss.str();
+     }
+ }
 diff --git a/ps2xRecomp/src/lib/mmi_translation_helpers.cpp b/ps2xRecomp/src/lib/mmi_translation_helpers.cpp
 index aa2c32f..6cdde5d 100644
 --- a/ps2xRecomp/src/lib/mmi_translation_helpers.cpp
@@ -2631,6 +2783,18 @@ index aa2c32f..6cdde5d 100644
 +        return fmt::format("{{ const __m128i v = GPR_VEC(ctx, {}); ctx->lo = (uint64_t)_mm_cvtsi128_si64(v); ctx->lo1 = (uint64_t)_mm_extract_epi64(v, 1); }}", inst.rs); // 128-bit LO
      }
  
+ 
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+index c22ad95..8504936 100644
+--- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
++++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+@@ -1072,6 +1072,7 @@ namespace ps2recomp
+             m_codeGenerator->setBootstrapInfo(m_bootstrapInfo);
+             m_codeGenerator->setConfiguredJumpTables(m_config.jumpTables);
+             m_codeGenerator->setEmitInstructionComments(true);
++            m_codeGenerator->setSwitchablePatches(m_config.switchablePatches);
+ 
+             fs::create_directories(m_config.outputPath);
  
 diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 index 509fd07..709c586 100644
@@ -2860,10 +3024,10 @@ index d0fc95d..7d6d264 100644
                          inst.rd, inst.rt, inst.rt, shuffle_pattern);
                  }
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index 1d95b1f..a08a2ec 100644
+index 1d95b1f..683271a 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
-@@ -384,15 +384,23 @@ add_library(ps2_runtime STATIC
+@@ -384,15 +384,24 @@ add_library(ps2_runtime STATIC
      src/lib/gs/ps2_gs_memory.cpp
      src/lib/gs/gs_frontend.cpp
      src/lib/gs/gs_cpu_backend.cpp
@@ -2876,6 +3040,7 @@ index 1d95b1f..a08a2ec 100644
 +    src/lib/ps2_ui.cpp
 +    src/lib/ps2_controls.cpp
 +    src/lib/ps2_cheats.cpp
++    src/lib/ps2_runtime_patches.cpp
 +    src/lib/ps2_boot_shell.cpp
 +    src/lib/ps2_file_dialog.cpp
      src/lib/ps2_rom_device.cpp
@@ -2887,7 +3052,7 @@ index 1d95b1f..a08a2ec 100644
      src/lib/vu/ps2_vu1_upper.cpp
      src/lib/vu/ps2_vu1_lower.cpp
      src/lib/games_database.cpp
-@@ -452,6 +460,28 @@ elseif(EXISTS "${ROOT_MAIN_CPP}")
+@@ -452,6 +461,28 @@ elseif(EXISTS "${ROOT_MAIN_CPP}")
      list(APPEND RUNNER_SRC_FILES "${ROOT_MAIN_CPP}")
  endif()
  
@@ -2916,7 +3081,7 @@ index 1d95b1f..a08a2ec 100644
  if(PS2X_IS_ANDROID)
      add_library(ps2EntryRunner SHARED
          ${RUNNER_SRC_FILES}
-@@ -464,7 +494,42 @@ else()
+@@ -464,7 +495,42 @@ else()
      )
  endif()
  
@@ -2960,7 +3125,7 @@ index 1d95b1f..a08a2ec 100644
      set_target_properties(ps2EntryRunner PROPERTIES
          UNITY_BUILD ON
          UNITY_BUILD_BATCH_SIZE "${PS2X_RUNNER_UNITY_BUILD_BATCH_SIZE}"
-@@ -509,10 +574,33 @@ target_include_directories(ps2_runtime PUBLIC
+@@ -509,10 +575,33 @@ target_include_directories(ps2_runtime PUBLIC
  )
  
  target_link_libraries(ps2_runtime PUBLIC ps2_host_backend ffmpeg ps2_iop)
@@ -3246,6 +3411,33 @@ index 65be538..29b8ce4 100644
  #define FPU_CVT_L_S(a) ((int64_t)(float)(a))
  #define FPU_C_F_S(a, b) (0)
  #define FPU_C_UN_S(a, b) (isnan((float)(a)) || isnan((float)(b)))
+diff --git a/ps2xRuntime/include/ps2_runtime_patches.h b/ps2xRuntime/include/ps2_runtime_patches.h
+new file mode 100644
+index 0000000..c40020d
+--- /dev/null
++++ b/ps2xRuntime/include/ps2_runtime_patches.h
+@@ -0,0 +1,21 @@
++#ifndef PS2_RUNTIME_PATCHES_H
++#define PS2_RUNTIME_PATCHES_H
++
++#include <cstdint>
++
++// Switchable game patches. The recompiler emits both the original and the patched instruction at each
++// [[patches.switchable]] address of the game's config.toml; generated code asks ps2xRuntimePatchOn(id) every time it
++// gets there, so a patch can be switched while the game runs (options menu).
++extern "C" bool ps2xRuntimePatchOn(uint32_t id);
++
++namespace RuntimePatches
++{
++    // Ids used by the options menu (match the ids in the game's config.toml).
++    constexpr uint32_t kFps60 = 0u;   // frame loop waits for 1 vblank instead of 2
++    constexpr uint32_t kNoDof = 1u;   // skip the depth-of-field post-processing
++
++    void set(uint32_t id, bool on);
++    bool get(uint32_t id);
++}
++
++#endif
 diff --git a/ps2xRuntime/include/ps2_ui.h b/ps2xRuntime/include/ps2_ui.h
 new file mode 100644
 index 0000000..9733ff9
@@ -9053,13 +9245,14 @@ index 95f0c19..734bb37 100644
      if (decodeEeTimerRegister(address, timerIndex, timerOffset))
 diff --git a/ps2xRuntime/src/lib/ps2_options_menu.cpp b/ps2xRuntime/src/lib/ps2_options_menu.cpp
 new file mode 100644
-index 0000000..4e882eb
+index 0000000..845d182
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/ps2_options_menu.cpp
-@@ -0,0 +1,794 @@
+@@ -0,0 +1,826 @@
 +#include "ps2_options_menu.h"
 +#include "ps2_controls.h"
 +#include "ps2_cheats.h"
++#include "ps2_runtime_patches.h"
 +#include "ps2_runtime.h"
 +#include "ps2_ui.h"
 +#include "runtime/ee_scheduler.h"
@@ -9092,6 +9285,8 @@ index 0000000..4e882eb
 +            bool upscale = true;
 +            int sharpness = 4;      // 0..8; RCAS stops = (8 - level) * 0.25 (high values ring around text)
 +            bool antiAlias = true;  // FXAA before upscaling
++            bool fps60 = false;     // game patch: 60 frames per second (PS2X_60FPS)
++            bool dof = false;       // the game's depth-of-field blur, off by default (game patch; PS2X_NO_DOF=0 keeps it)
 +            bool fullscreen = false;
 +            int volume = 100;       // 0..100
 +            bool showSpeed = false;
@@ -9125,6 +9320,8 @@ index 0000000..4e882eb
 +            out << "upscale=" << (s_settings.upscale ? 1 : 0) << "\n";
 +            out << "sharpness=" << s_settings.sharpness << "\n";
 +            out << "antialias=" << (s_settings.antiAlias ? 1 : 0) << "\n";
++            out << "fps60=" << (s_settings.fps60 ? 1 : 0) << "\n";
++            out << "dof=" << (s_settings.dof ? 1 : 0) << "\n";
 +            out << "fullscreen=" << (s_settings.fullscreen ? 1 : 0) << "\n";
 +            out << "volume=" << s_settings.volume << "\n";
 +            out << "show_speed=" << (s_settings.showSpeed ? 1 : 0) << "\n";
@@ -9163,6 +9360,8 @@ index 0000000..4e882eb
 +            kUpscale,
 +            kSharpness,
 +            kAntiAlias,
++            kFps60,
++            kDof,
 +            kFullscreen,
 +            kVolume,
 +            kControls,
@@ -9202,6 +9401,8 @@ index 0000000..4e882eb
 +            case kUpscale: return "Ampliação para a tela";
 +            case kSharpness: return "Nitidez da ampliação";
 +            case kAntiAlias: return "Suavização de bordas";
++            case kFps60: return "Quadros por segundo";
++            case kDof: return "Desfoque de fundo";
 +            case kFullscreen: return "Tela cheia";
 +            case kVolume: return "Volume";
 +            case kControls: return "Controles";
@@ -9238,6 +9439,8 @@ index 0000000..4e882eb
 +            case kRenderer: return st.gpu ? "Placa de vídeo (Vulkan)" : "Processador";
 +            case kUpscale: return st.upscale ? "Ligada (FSR 1)" : "Desligada";
 +            case kAntiAlias: return st.antiAlias ? "Ligada (FXAA)" : "Desligada";
++            case kFps60: return st.fps60 ? "60 (patch)" : "30 (original)";
++            case kDof: return st.dof ? "Ligado (original)" : "Desligado (mais nítido)";
 +            case kFullscreen: return st.fullscreen ? "Ligada" : "Desligada";
 +            case kControls: return "Teclado e controle";
 +            case kCheats:
@@ -9268,6 +9471,12 @@ index 0000000..4e882eb
 +                break;
 +            case kDebugPanel:
 +                s_debugRequest.store(st.debugPanel ? 1 : 0, std::memory_order_relaxed);
++                break;
++            case kFps60:
++                RuntimePatches::set(RuntimePatches::kFps60, st.fps60);
++                break;
++            case kDof:
++                RuntimePatches::set(RuntimePatches::kNoDof, !st.dof);
 +                break;
 +            case kResolution:
 +                if (s_startup.gpu)
@@ -9311,6 +9520,8 @@ index 0000000..4e882eb
 +            case kAspect: st.widescreen = !st.widescreen; break;
 +            case kUpscale: st.upscale = !st.upscale; break;
 +            case kAntiAlias: st.antiAlias = !st.antiAlias; break;
++            case kFps60: st.fps60 = !st.fps60; break;
++            case kDof: st.dof = !st.dof; break;
 +            case kSharpness: st.sharpness = dir == 0 ? (st.sharpness + 1) % 9 : std::clamp(st.sharpness + step, 0, 8); break;
 +            case kFullscreen: st.fullscreen = !st.fullscreen; break;
 +            case kVolume: st.volume = dir == 0 ? (st.volume >= 100 ? 0 : st.volume + 10) : std::clamp(st.volume + step * 10, 0, 100); break;
@@ -9565,6 +9776,8 @@ index 0000000..4e882eb
 +            else if (key == "upscale") st.upscale = value != 0;
 +            else if (key == "sharpness") st.sharpness = std::clamp(value, 0, 8);
 +            else if (key == "antialias") st.antiAlias = value != 0;
++            else if (key == "fps60") st.fps60 = value != 0;
++            else if (key == "dof") st.dof = value != 0;
 +            else if (key == "fullscreen") st.fullscreen = value != 0;
 +            else if (key == "volume") st.volume = std::clamp(value, 0, 100);
 +            else if (key == "show_speed") st.showSpeed = value != 0;
@@ -9590,6 +9803,10 @@ index 0000000..4e882eb
 +            st.widescreen = wide[0] == '1';
 +        if (const char *up = std::getenv("PS2X_UPSCALE"))
 +            st.upscale = up[0] != '0';
++        if (const char *f = std::getenv("PS2X_60FPS"); f && *f)
++            st.fps60 = f[0] == '1';
++        if (const char *d = std::getenv("PS2X_NO_DOF"); d && *d)
++            st.dof = d[0] != '1';
 +        if (const char *sharp = std::getenv("PS2X_SHARPNESS"); sharp && *sharp)
 +            st.sharpness = std::clamp(8 - static_cast<int>(std::lround(std::atof(sharp) / 0.25)), 0, 8);
 +        s_settings = st;
@@ -9606,6 +9823,8 @@ index 0000000..4e882eb
 +        applyLive(kVolume);
 +        applyLive(kFullscreen);
 +        applyLive(kDebugPanel);
++        applyLive(kFps60);
++        applyLive(kDof);
 +    }
 +
 +    void update(PS2Runtime &runtime)
@@ -9676,6 +9895,11 @@ index 0000000..4e882eb
 +                    s_settings.sharpness = std::clamp(value, 0, 8);
 +                else if (st.key == "aa")
 +                    s_settings.antiAlias = value != 0;
++                else if (st.key == "fps60" || st.key == "dof")
++                {
++                    (st.key == "fps60" ? s_settings.fps60 : s_settings.dof) = value != 0;
++                    applyLive(st.key == "fps60" ? kFps60 : kDof);
++                }
 +                else if (st.key == "speed")
 +                    s_settings.showSpeed = value != 0;
 +                else if (st.key == "bilinear")
@@ -9985,7 +10209,7 @@ index 8590f14..a532045 100644
      data[2] = static_cast<uint8_t>(btns & 0xFF);
      data[3] = static_cast<uint8_t>(btns >> 8);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..654ea1e 100644
+index e60e0ba..f59aa7a 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,4 @@
@@ -10419,7 +10643,44 @@ index e60e0ba..654ea1e 100644
  
      const uint64_t currentTick = rt->eeScheduler().currentVSyncTick();
      // PS2X_PERF_LOG=1 prints guest vblanks/s against host frames/s every 5 s, so a
-@@ -446,10 +818,34 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -409,6 +781,16 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+             static uint64_t s_lastUnderruns = 0u;
+             static uint64_t s_lastAudioDrops = 0u;
+             static uint64_t s_lastPushed = 0u;
++            // New game frames: the displayed buffer flips once per frame the game finishes (30 for Bully as
++            // shipped, 60 with the 60 FPS patch).
++            static uint32_t s_gameFrames = 0u;
++            static uint64_t s_lastDispFbp = ~0ull;
++            const uint64_t dispFbp = rt->memory().gs().dispfb1 & 0x1FFull;
++            if (dispFbp != s_lastDispFbp)
++            {
++                ++s_gameFrames;
++                s_lastDispFbp = dispFbp;
++            }
+             ++s_hostFrames;
+             const auto now = std::chrono::steady_clock::now();
+             const double elapsed = std::chrono::duration<double>(now - s_lastReport).count();
+@@ -418,9 +800,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+                 const uint64_t audioDrops = spu2AudioLatencyDroppedFrames();
+                 const uint64_t pushed = spu2AudioPushedFrames();
+                 std::fprintf(stderr,
+-                             "[perf] vsync=%llu guest_vps=%.1f host_fps=%.1f black_frames=%u last_black(tick=%llu dispfbp=0x%x srcfbp=0x%x) audio_rate=%.0f audio_underruns=+%llu audio_dropped_frames=+%llu\n",
++                             "[perf] vsync=%llu guest_vps=%.1f game_fps=%.1f host_fps=%.1f black_frames=%u last_black(tick=%llu dispfbp=0x%x srcfbp=0x%x) audio_rate=%.0f audio_underruns=+%llu audio_dropped_frames=+%llu\n",
+                              static_cast<unsigned long long>(currentTick),
+                              static_cast<double>(currentTick - s_lastTick) / elapsed,
++                             static_cast<double>(s_gameFrames) / elapsed,
+                              static_cast<double>(s_hostFrames) / elapsed,
+                              s_blackFrames,
+                              static_cast<unsigned long long>(s_lastBlackTick),
+@@ -432,6 +815,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+                 s_lastReport = now;
+                 s_lastTick = currentTick;
+                 s_hostFrames = 0u;
++                s_gameFrames = 0u;
+                 s_blackFrames = 0u;
+                 s_lastUnderruns = underruns;
+                 s_lastAudioDrops = audioDrops;
+@@ -446,10 +830,34 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          s_lastPresentationTick = currentTick;
          s_hasLatchedInitialFrame = true;
      }
@@ -10457,7 +10718,7 @@ index e60e0ba..654ea1e 100644
          return;
      }
  
-@@ -466,11 +862,11 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -466,11 +874,11 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                                                     &sourceFbp,
                                                     &usedPreferredDisplaySource))
      {
@@ -10472,7 +10733,7 @@ index e60e0ba..654ea1e 100644
          s_lastWidth = outWidth;
          s_lastHeight = outHeight;
          s_hasUploadedFrame = true;
-@@ -532,10 +928,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -532,10 +940,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      std::fill(s_uploadBuffer.begin(), s_uploadBuffer.end(), 0u);
      if (!s_scratch.empty() && width != 0u && height != 0u)
      {
@@ -10486,7 +10747,7 @@ index e60e0ba..654ea1e 100644
          const size_t copyRowBytes = static_cast<size_t>(copyWidth) * 4u;
          for (uint32_t y = 0; y < copyHeight; ++y)
          {
-@@ -550,6 +946,32 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -550,6 +958,32 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          }
      }
  
@@ -10519,7 +10780,7 @@ index e60e0ba..654ea1e 100644
      UpdateTexture(tex, s_uploadBuffer.data());
      outWidth = width;
      outHeight = height;
-@@ -582,8 +1004,8 @@ PS2Runtime::PS2Runtime()
+@@ -582,8 +1016,8 @@ PS2Runtime::PS2Runtime()
      m_guestHeapLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
      m_guestHeapSuggestedBase = kGuestHeapDefaultBase;
      m_guestHeapConfigured = false;
@@ -10530,7 +10791,7 @@ index e60e0ba..654ea1e 100644
  }
  
  void PS2Runtime::setDebugUiCallbacks(DebugUiCallback initCallback,
-@@ -749,10 +1171,153 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -749,10 +1183,153 @@ bool PS2Runtime::syncCoreSubsystems()
      }
  
      m_gs.init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
@@ -10687,7 +10948,7 @@ index e60e0ba..654ea1e 100644
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -763,14 +1328,19 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -763,14 +1340,19 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -10712,7 +10973,7 @@ index e60e0ba..654ea1e 100644
                                   {
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
-@@ -781,13 +1351,18 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -781,13 +1363,18 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -10735,7 +10996,7 @@ index e60e0ba..654ea1e 100644
      resetIop();
      m_vu0.reset();
      m_vu1.reset();
-@@ -799,6 +1374,7 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -799,6 +1386,7 @@ bool PS2Runtime::syncCoreSubsystems()
  
  bool PS2Runtime::initialize(const char *title)
  {
@@ -10743,7 +11004,7 @@ index e60e0ba..654ea1e 100644
      try
      {
          if (!m_memory.initialize())
-@@ -806,18 +1382,49 @@ bool PS2Runtime::initialize(const char *title)
+@@ -806,18 +1394,49 @@ bool PS2Runtime::initialize(const char *title)
              std::cerr << "Failed to initialize PS2 memory" << std::endl;
              return false;
          }
@@ -10794,7 +11055,7 @@ index e60e0ba..654ea1e 100644
          m_audioBackend.setAudioReady(IsAudioDeviceReady());
  #endif
          SetTargetFPS(60);
-@@ -843,6 +1450,12 @@ bool PS2Runtime::initialize(const char *title)
+@@ -843,6 +1462,12 @@ bool PS2Runtime::initialize(const char *title)
  
  bool PS2Runtime::loadELF(const std::string &elfPath)
  {
@@ -10807,7 +11068,7 @@ index e60e0ba..654ea1e 100644
      configureIoPathsFromElf(elfPath);
  
      std::ifstream file(elfPath, std::ios::binary);
-@@ -1056,8 +1669,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1056,8 +1681,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
      {
          std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
          const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
@@ -10819,7 +11080,7 @@ index e60e0ba..654ea1e 100644
      }
  
      LoadedModule module;
-@@ -1092,6 +1706,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1092,6 +1718,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
                                        m_cpuContext.pc,
                                        elfCrc32,
                                        elfCrc32Valid);
@@ -10827,7 +11088,7 @@ index e60e0ba..654ea1e 100644
  
      RUNTIME_LOG("ELF file loaded successfully. Entry point: 0x" << std::hex << m_cpuContext.pc << std::dec);
      return true;
-@@ -1193,10 +1808,269 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
+@@ -1193,10 +1820,269 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
      return replaceFunction(address, func);
  }
  
@@ -11098,7 +11359,7 @@ index e60e0ba..654ea1e 100644
  }
  
  const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
-@@ -1221,6 +2095,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
+@@ -1221,6 +2107,42 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
  PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
  {
      pushDispatchPc(address);
@@ -11141,7 +11402,7 @@ index e60e0ba..654ea1e 100644
  
      uint32_t slot = 0u;
      if (generatedFunctionTableSlot(address, slot))
-@@ -1232,6 +2142,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
+@@ -1232,6 +2154,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
          }
      }
  
@@ -11156,7 +11417,7 @@ index e60e0ba..654ea1e 100644
      std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
                << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
                << " tableEnd=0x" << g_ps2RecompiledFunctionTableEnd
-@@ -1431,6 +2349,11 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
+@@ -1431,6 +2361,11 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
      }
  }
  
@@ -11168,7 +11429,7 @@ index e60e0ba..654ea1e 100644
  bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                                       R5900Context *ctx,
                                       uint32_t targetPc,
-@@ -1447,9 +2370,17 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1447,9 +2382,17 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      // this charge bounds straight-line call chains that have no local loop.
      if (m_eeScheduler && m_eeScheduler->checkpointDue(EeScheduler::kGuestDispatchCycles))
      {
@@ -11186,7 +11447,7 @@ index e60e0ba..654ea1e 100644
      if (!isCall)
      {
          if (!hasFunction(targetPc))
-@@ -1487,6 +2418,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1487,6 +2430,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      const uint32_t entryPc = ctx->pc;
      targetFn(rdram, ctx, this);
  
@@ -11202,7 +11463,7 @@ index e60e0ba..654ea1e 100644
      if (isStopRequested() || ctx->pc == 0u)
      {
          return false;
-@@ -1574,9 +2514,29 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
+@@ -1574,9 +2526,29 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
  
  void PS2Runtime::drainCompletedDmacHandlers(uint8_t *rdram)
  {
@@ -11216,12 +11477,12 @@ index e60e0ba..654ea1e 100644
 +        return;
 +    dispatching = true;
 +    struct Reset
-     {
--        ps2_syscalls::dispatchDmacHandlersForCause(rdram, this, cause);
++    {
 +        ~Reset() { dispatching = false; }
 +    } reset;
 +    for (;;)
-+    {
+     {
+-        ps2_syscalls::dispatchDmacHandlersForCause(rdram, this, cause);
 +        std::vector<uint32_t> causes = m_memory.consumeCompletedDmacCauses();
 +        if (causes.empty())
 +            break;
@@ -11234,7 +11495,7 @@ index e60e0ba..654ea1e 100644
      }
  }
  
-@@ -2119,8 +3079,31 @@ void PS2Runtime::excludeAsyncCallbackStackRange(uint32_t base, uint32_t end)
+@@ -2119,8 +3091,31 @@ void PS2Runtime::excludeAsyncCallbackStackRange(uint32_t base, uint32_t end)
      m_asyncCallbackStackTop = base & ~(kGuestHeapDefaultAlignment - 1u);
  }
  
@@ -11266,7 +11527,7 @@ index e60e0ba..654ea1e 100644
      try
      {
          return m_memory.read8(vaddr);
-@@ -2134,6 +3117,11 @@ uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+@@ -2134,6 +3129,11 @@ uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
  
  uint16_t PS2Runtime::Load16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
  {
@@ -11278,7 +11539,7 @@ index e60e0ba..654ea1e 100644
      try
      {
          return m_memory.read16(vaddr);
-@@ -2147,6 +3135,11 @@ uint16_t PS2Runtime::Load16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+@@ -2147,6 +3147,11 @@ uint16_t PS2Runtime::Load16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
  
  uint32_t PS2Runtime::Load32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
  {
@@ -11290,7 +11551,7 @@ index e60e0ba..654ea1e 100644
      try
      {
          return m_memory.read32(vaddr);
-@@ -2160,6 +3153,11 @@ uint32_t PS2Runtime::Load32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+@@ -2160,6 +3165,11 @@ uint32_t PS2Runtime::Load32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
  
  uint64_t PS2Runtime::Load64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
  {
@@ -11302,7 +11563,7 @@ index e60e0ba..654ea1e 100644
      try
      {
          return m_memory.read64(vaddr);
-@@ -2173,6 +3171,11 @@ uint64_t PS2Runtime::Load64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+@@ -2173,6 +3183,11 @@ uint64_t PS2Runtime::Load64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
  
  __m128i PS2Runtime::Load128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
  {
@@ -11314,7 +11575,7 @@ index e60e0ba..654ea1e 100644
      try
      {
          return m_memory.read128(vaddr);
-@@ -2187,6 +3190,11 @@ __m128i PS2Runtime::Load128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+@@ -2187,6 +3202,11 @@ __m128i PS2Runtime::Load128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
  void PS2Runtime::Store8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8_t value)
  {
      ps2TraceGuestWrite(rdram, vaddr, 1u, value, 0u, "WRITE8", ctx);
@@ -11326,7 +11587,7 @@ index e60e0ba..654ea1e 100644
      try
      {
          m_memory.write8(vaddr, value);
-@@ -2200,6 +3208,11 @@ void PS2Runtime::Store8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8
+@@ -2200,6 +3220,11 @@ void PS2Runtime::Store8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8
  void PS2Runtime::Store16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint16_t value)
  {
      ps2TraceGuestWrite(rdram, vaddr, 2u, value, 0u, "WRITE16", ctx);
@@ -11338,7 +11599,7 @@ index e60e0ba..654ea1e 100644
      try
      {
          m_memory.write16(vaddr, value);
-@@ -2213,6 +3226,11 @@ void PS2Runtime::Store16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
+@@ -2213,6 +3238,11 @@ void PS2Runtime::Store16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
  void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint32_t value)
  {
      ps2TraceGuestWrite(rdram, vaddr, 4u, value, 0u, "WRITE32", ctx);
@@ -11350,7 +11611,7 @@ index e60e0ba..654ea1e 100644
      try
      {
          m_memory.write32(vaddr, value);
-@@ -2227,6 +3245,11 @@ void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
+@@ -2227,6 +3257,11 @@ void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
  void PS2Runtime::Store64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint64_t value)
  {
      ps2TraceGuestWrite(rdram, vaddr, 8u, value, 0u, "WRITE64", ctx);
@@ -11362,7 +11623,7 @@ index e60e0ba..654ea1e 100644
      try
      {
          m_memory.write64(vaddr, value);
-@@ -2242,6 +3265,11 @@ void PS2Runtime::Store128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m
+@@ -2242,6 +3277,11 @@ void PS2Runtime::Store128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m
      alignas(16) uint64_t _parts[2];
      _mm_storeu_si128(reinterpret_cast<__m128i *>(_parts), value);
      ps2TraceGuestWrite(rdram, vaddr, 16u, _parts[0], _parts[1], "WRITE128", ctx);
@@ -11374,7 +11635,7 @@ index e60e0ba..654ea1e 100644
      try
      {
          m_memory.write128(vaddr, value);
-@@ -2259,6 +3287,8 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
+@@ -2259,6 +3299,8 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
                                           uint32_t tadr,
                                           uint32_t chcr)
  {
@@ -11383,7 +11644,7 @@ index e60e0ba..654ea1e 100644
      constexpr uint32_t D_PCR = 0x1000E020u;
      constexpr uint32_t D_STAT = 0x1000E010u;
      constexpr uint32_t GIF_TADR = 0x1000A030u;
-@@ -2317,7 +3347,12 @@ void PS2Runtime::postEeEvent(EeEvent event)
+@@ -2317,7 +3359,12 @@ void PS2Runtime::postEeEvent(EeEvent event)
  
  bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
  {
@@ -11397,7 +11658,7 @@ index e60e0ba..654ea1e 100644
  }
  
  [[noreturn]] void PS2Runtime::eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc)
-@@ -2464,14 +3499,17 @@ void PS2Runtime::run()
+@@ -2464,14 +3511,17 @@ void PS2Runtime::run()
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
      // A blank image to use as a framebuffer
@@ -11416,7 +11677,7 @@ index e60e0ba..654ea1e 100644
      {
          const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
          if (!asyncSetting || asyncSetting[0] != '0')
-@@ -2483,9 +3521,15 @@ void PS2Runtime::run()
+@@ -2483,9 +3533,15 @@ void PS2Runtime::run()
          }
      }
  
@@ -11432,7 +11693,7 @@ index e60e0ba..654ea1e 100644
          try
          {
              m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
-@@ -2537,33 +3581,47 @@ void PS2Runtime::run()
+@@ -2537,33 +3593,47 @@ void PS2Runtime::run()
                                                 << " vif=" << curVif
                                                 << std::endl);
  
@@ -11486,6 +11747,44 @@ index e60e0ba..654ea1e 100644
  
          if (WindowShouldClose())
          {
+diff --git a/ps2xRuntime/src/lib/ps2_runtime_patches.cpp b/ps2xRuntime/src/lib/ps2_runtime_patches.cpp
+new file mode 100644
+index 0000000..872d387
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_runtime_patches.cpp
+@@ -0,0 +1,32 @@
++#include "ps2_runtime_patches.h"
++
++#include <atomic>
++
++namespace
++{
++    std::atomic<uint64_t> s_patches{0};
++}
++
++extern "C" bool ps2xRuntimePatchOn(uint32_t id)
++{
++    return id < 64u && ((s_patches.load(std::memory_order_relaxed) >> id) & 1u) != 0u;
++}
++
++namespace RuntimePatches
++{
++    void set(uint32_t id, bool on)
++    {
++        if (id >= 64u)
++            return;
++        const uint64_t bit = uint64_t{1} << id;
++        if (on)
++            s_patches.fetch_or(bit, std::memory_order_relaxed);
++        else
++            s_patches.fetch_and(~bit, std::memory_order_relaxed);
++    }
++
++    bool get(uint32_t id)
++    {
++        return ps2xRuntimePatchOn(id);
++    }
++}
 diff --git a/ps2xRuntime/src/lib/ps2_ui.cpp b/ps2xRuntime/src/lib/ps2_ui.cpp
 new file mode 100644
 index 0000000..4c67ba9

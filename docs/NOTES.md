@@ -814,3 +814,14 @@ despacho no runtime conforme o overlay residente.
     mantem o array em memoria e as copias de 576 bytes custam).
   - Resultado (run404): inicio do gameplay que ficava em 46-55 vps agora 59-60; VU1 ocupa ~53% da thread
     (era ~70%). Imagem correta nas capturas. O modo exato nao mudou.
+- Patches comutaveis em tempo de execucao (2026-12-03): no config.toml do jogo, [[patches.switchable]] com
+  address/value/id; o ps2_recomp emite as duas versoes da instrucao (ou, para um desvio/chamada trocado por NOP,
+  so o delay slot) escolhidas por ps2xRuntimePatchOn(id) (ps2_runtime_patches.cpp). writeToFile nao muda, mas o
+  stage_output so reescreveu 4 arquivos. Menu: "Quadros por segundo" (30 / 60 patch; PS2X_60FPS=1) e "Desfoque de
+  fundo" (PS2X_NO_DOF=1). Patches de Gabominated (PCSX2): 0x1F3AC8 slti v0,v0,2 -> 1 (espera 1 vblank por quadro)
+  e 0x3DAD50 jal da profundidade de campo -> nop. Log: [perf] ganhou game_fps (trocas do buffer exibido).
+  - Medido (run405-407): original 60 vps / 30 quadros. 60 FPS + sem DOF: cutscene 45 vps / 40-44 quadros,
+    gameplay 35-39 vps / 32-36 quadros -> o jogo fica em camera lenta (o trabalho por segundo dobra; no PCSX2 o
+    autor pede EE a 180%). Fica desligado por padrao ate o EE/VU1 aguentarem o dobro.
+  - Sem DOF e o padrao (pedido do usuario). Sem DOF sozinho: imagem bem mais nitida ao fundo (predios, cerca, placas); velocidade parecida (54-60 vps no
+    gameplay, a medicao oscila entre rodadas).

@@ -302,3 +302,16 @@ skip_count = 0
 uncategorized_count = 18389
 runtime_call_name_count = 667
 runtime_call_source = "embedded_ps2_call_list_snapshot"
+
+# Runtime-switchable patches (options menu). Both versions are emitted; ps2xRuntimePatchOn(id) picks one.
+# 60 FPS: the frame loop waits for 1 vblank instead of 2 (slti v0, v0, 2 -> 1). Patch by Gabominated (PCSX2).
+[[patches.switchable]]
+address = "0x1F3AC8"
+value = "0x28420001"
+id = 0
+
+# No depth of field: skips the post-processing DOF call (jal -> nop). Patch by Gabominated (PCSX2).
+[[patches.switchable]]
+address = "0x3DAD50"
+value = "0x00000000"
+id = 1
