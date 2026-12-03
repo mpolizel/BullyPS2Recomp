@@ -782,3 +782,35 @@ despacho no runtime conforme o overlay residente.
   - Proximo passo possivel: patches de codigo (60 FPS, sem DOF, municao infinita, status 100%...) exigem aplicar a
     instrucao na recompilacao (PS2Recomp tem [patches] instructions no config.toml) ou gerar as duas versoes com
     uma chave em tempo de execucao.
+- Fechamento do jogo na sessao do usuario (2026-12-03): o log acaba de repente, sem [crash] e sem evento do Windows.
+  O jogo iniciou com 4 trapacas ligadas (vazaram do meu teste: o PS2X_CHEATS_ON era salvo no ini ao fechar o menu;
+  corrigido, ligadas por variavel nao sao salvas). PS2X_CHEATS_PEEK mostrou que os enderecos dos codigos do PCSX2
+  NAO batem com o nosso runtime: 0x1C68AC8 (vida) = 1.0 constante, 0x1C68AB0 (dinheiro) = 0, 0x1C682F8 = um float
+  que varia, 0x6D5DC2 (botoes, usado pelos combos D/E) = 0. As trapacas escreviam em outros dados a cada quadro:
+  causa provavel da corrupcao (thread saltando para pc=0) e do fechamento. Arquivo movido para cheats_unverified\.
+  Pendente: entender por que o layout do heap difere do PCSX2 (e achar os enderecos certos).
+  - Outros: o Granite reclamava de thread nao registrada a cada uso do dispositivo (133 mil linhas): agora todas as
+    threads que usam o dispositivo registram o indice 0 (o acesso ja e serializado pelo mutex do backend). Novo:
+    tratador vetorizado de estouro de pilha + reserva de pilha, dump padrao crash.dmp ao lado do exe
+    (PS2X_CRASH_DUMP=0 desliga) e "[exit]" no log na saida normal.
+- Trapacas desligadas por padrao (pedido do usuario): carregador, escrita no vblank e item do menu so com
+  PS2X_CHEATS=1; cheat_on no ini e ignorado e some no proximo salvamento.
+- Avaliacao de FPS (2026-12-03, run401, 4x + SSAA 16x real): cutscene 58-60 vps; inicio do gameplay perto da escola
+  46-55 vps (igual ao de antes da correcao do SSAA, entao a GPU nao e o limite). Threads no trecho lento:
+  Vu1Thread 87%, GameThread 77%, GsFeedThread 37%, MainThread 10%. No Vu1Thread: ~70% nos programas do VU1
+  (a91f ~50%, 4,5-5,4 ns por ciclo, ~45 mil programas/s), resto em processVIF1Data (~7%), commitDueSlow (~3,6%),
+  fmacv fora de linha (casos de borda), div e um pouco de interpretador. Nenhuma das duas threads principais
+  chega a 100%: o jogo espera o VU1 (sincronia do VIF1) e o VU1 espera o jogo, entao o ganho vem de encurtar o
+  trabalho do VU1 por quadro (registradores do VU em variaveis locais entre blocos, flags/commit, desempacotamento
+  do VIF em SIMD) ou de sobrepor melhor as duas threads.
+- Rodada 6 do VU1 (2026-12-03), so no modo rapido, medida no mesmo trecho da cutscene (PS2X_VU1_TIMING):
+  - peculiaridade do desvio apos IALU resolvida na geracao (so o par anterior do mesmo bloco; local BKV), sem
+    c.bkReg/c.bkVal a cada operacao inteira: 4,85 -> 4,61 ns por ciclo.
+  - FMAC "relaxado" (fmacvRelaxed), como o microVU do PCSX2: sem verificacao de borda por instrucao (que obrigava
+    o compilador a guardar vetores na pilha para o caminho lento); denormais zerados pelo MXCSR (DAZ|FTZ ligados
+    so durante programas rapidos, o VU tambem zera), overflow limitado a +-FLT_MAX com min/max, flags de sinal e
+    zero; O/U nao sao levantadas. Operandos: nv() (~6 instrucoes) virou cv() (clamp de 2). 4,61 -> 3,04 ns/ciclo.
+  - Tentado e desligado: copia local dos registradores por grupo (VU1_RECOMP_LOCAL_REGS=1): 4,61 -> 4,91 (o MSVC
+    mantem o array em memoria e as copias de 576 bytes custam).
+  - Resultado (run404): inicio do gameplay que ficava em 46-55 vps agora 59-60; VU1 ocupa ~53% da thread
+    (era ~70%). Imagem correta nas capturas. O modo exato nao mudou.

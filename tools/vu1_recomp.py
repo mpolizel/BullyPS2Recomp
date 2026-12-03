@@ -116,7 +116,8 @@ class Gen:
             b_vec = lean(b_vec)
             nf = ", false" if p.pc in self.noflag else ""
             a_vec = lean(f"vu1rc::nv(st.vf[{fs}])")
-            out.append(f"            _mm_store_ps(R, vu1rc::fmacvFast<vu1rc::Op::{kind}, {dest}{nf}>(c, cyc, {a_vec}, {b_vec}, {acc_vec}));")
+            fn = "fmacvRelaxed" if self.fast else "fmacvFast"
+            out.append(f"            _mm_store_ps(R, vu1rc::{fn}<vu1rc::Op::{kind}, {dest}{nf}>(c, cyc, {a_vec}, {b_vec}, {acc_vec}));")
 
         fmac_ops = {0: "Add", 1: "Sub", 2: "Madd", 3: "Msub", 6: "Mul"}
         if op < 0x1C and (op >> 2) in fmac_ops:  # bc forms (MAX/MINI handled below)
@@ -257,7 +258,13 @@ class Gen:
             return "0" if r == 0 else f"st.vi[{r}]"
 
         def bvi(r):  # branch read with the "old value after IALU" quirk
-            return "0" if r == 0 else f"(c.bkReg == {r} ? c.bkVal : st.vi[{r}])"
+            if r == 0:
+                return "0"
+            if self.fast:
+                # Resolved at generation time: only the previous pair of the same block can leave the quirk pending
+                # (a block entered with one pending reads the new value; relaxed, as in PCSX2's microVU).
+                return "BKV" if self._bkprev == r else f"st.vi[{r}]"
+            return f"(c.bkReg == {r} ? c.bkVal : st.vi[{r}])"
 
         if op == 0x00:  # LQ
             rvi(is_)
@@ -461,6 +468,7 @@ class Gen:
     def emit_pair(self, p, out, blk, ind="        "):
         body = []
         self._norm = blk.setdefault("n", set())
+        self._bkprev = blk.get("bk")
         if p.dbit or p.tbit:
             p.unsupported = p.unsupported or "D/T bit"
         uw = self.upper(p, body)
@@ -507,7 +515,7 @@ class Gen:
             out.append(f"{ind}    if (c.qBusy && c.qRdy > cyc) cyc = c.qRdy;")
         body_text = "\n".join(body)
         # Helpers that take the pair's cycle as an argument (or ignore it) do not need c.cyc stored first.
-        cyc_free = ("Op", "fmacvFast", "clip", "store", "storeInt", "addr", "load", "nv", "nv1", "N", "floatToInt")
+        cyc_free = ("Op", "fmacvFast", "fmacvRelaxed", "cv", "cv1", "clip", "store", "storeInt", "addr", "load", "nv", "nv1", "N", "floatToInt")
         helpers = set(re.findall(r"vu1rc::(\w+)", body_text))
         needs_ctx = bool(helpers - set(cyc_free)) or p.fdiv or p.reads_q or p.reads_flags or p.xgkick
         if needs_ctx:
@@ -550,13 +558,22 @@ class Gen:
                     blk["n"].discard((reg, k))
         if lres["vi"] and lres["vi"][0] != 0:
             reg, lat, quirk = lres["vi"]
-            if quirk:
+            if self.fast:
+                if quirk:
+                    out.append(f"{ind}        BKV = st.vi[{reg}]; st.vi[{reg}] = IV;")
+                    blk["bk"] = reg
+                else:
+                    out.append(f"{ind}        st.vi[{reg}] = IV;")
+                    blk["bk"] = None
+            elif quirk:
                 out.append(f"{ind}        c.bkVal = st.vi[{reg}]; st.vi[{reg}] = IV; c.viRdy[{reg}] = cyc + {lat}; c.bkReg = {reg};")
                 blk["bk0"] = False
             else:
                 out.append(f"{ind}        st.vi[{reg}] = IV; c.viRdy[{reg}] = cyc + {lat};" + ("" if blk.get("bk0") else " c.bkReg = 0;"))
                 blk["bk0"] = True
             blk["w"][("vi", reg)] = (k_now, lat)
+        elif self.fast:
+            blk["bk"] = None
         elif not blk.get("bk0"):
             out.append(f"{ind}        c.bkReg = 0;")
             blk["bk0"] = True
@@ -571,6 +588,8 @@ class Gen:
                     blk["r"][key] = t0 + lat
             for i in range(first_line, len(out)):
                 out[i] = self.RDY_STORE.sub("", out[i])
+                # Operand normalization becomes a clamp (denormals: MXCSR DAZ around fast programs).
+                out[i] = out[i].replace("vu1rc::nv(", "vu1rc::cv(").replace("vu1rc::nv1(", "vu1rc::cv1(")
             blk["t"] += 1
         blk["k"] += 1
         return lres
@@ -584,7 +603,7 @@ class Gen:
     @staticmethod
     def copy_blk(b):
         return {"k": b["k"], "w": dict(b["w"]), "n": set(b["n"]), "t": b["t"], "r": dict(b["r"]),
-                **({"bk0": b["bk0"]} if "bk0" in b else {})}
+                **({"bk0": b["bk0"]} if "bk0" in b else {}), **({"bk": b["bk"]} if "bk" in b else {})}
 
     @staticmethod
     def merge_groups(name, funcs, targets, max_lines):
@@ -592,7 +611,7 @@ class Gen:
         block): exits to a block of the same group jump straight to its label, the rest return to the dispatcher.
         Whole-program functions defeated the optimizer; groups keep functions small enough while most block exits
         (loops, fall-through) skip the call and the prologue's callee-saved spills."""
-        header_starts = ("uint64_t cyc = c.cyc;", "alignas(16) float A[4]", "int32_t IV = 0;", "bool BT = false;",
+        header_starts = ("uint64_t cyc = c.cyc;", "alignas(16) float A[4]", "int32_t IV = 0;", "int32_t BKV = 0;", "bool BT = false;",
                          "uint32_t JT = 0;", "(void)A;")
         groups, cur, size = [], [], 0
         for f in funcs:
@@ -612,6 +631,14 @@ class Gen:
         exit_const = re.compile(r"c\.cyc = cyc; return (0x[0-9a-fA-F]+)u;")
         exit_cond = re.compile(r"c\.cyc = cyc; return (\w+) \? (0x[0-9a-fA-F]+)u : (0x[0-9a-fA-F]+)u;")
         lines = []
+        # Fast variant, opt-in (VU1_RECOMP_LOCAL_REGS=1; measured slower, 4.61 -> 4.91 ns per cycle: MSVC keeps the
+        # array in memory and the copies cost): each group works on a local copy of the VF/VI/ACC registers, loaded at entry and stored back
+        # before every return. The copy's address never escapes, so the compiler keeps registers in host registers
+        # and drops the reloads that stores through other pointers (VU memory, the context) forced on st.vf.
+        local_regs = name.endswith("_fast") and os.environ.get("VU1_RECOMP_LOCAL_REGS", "0") == "1"
+        reg_sub = re.compile(r"\bst\.(vf|vi|acc)\b")
+        flush = ("{ std::memcpy(st.vf, vf, sizeof vf); std::memcpy(st.vi, vi, sizeof vi); "
+                 "std::memcpy(st.acc, acc, sizeof acc); } ")
         for gi, g in enumerate(groups):
             def jump(pc):
                 return f"goto {lab(pc)};" if group_of.get(pc) == gi else f"return {pc:#x}u;"
@@ -620,9 +647,14 @@ class Gen:
             lines.append("    uint64_t cyc = c.cyc;")
             lines.append("    alignas(16) float A[4] = {}, B[4] = {}, C[4] = {}, R[4] = {}, L[4] = {};")
             lines.append("    int32_t IV = 0;")
+            lines.append("    int32_t BKV = 0;")
             lines.append("    bool BT = false;")
             lines.append("    uint32_t JT = 0;")
-            lines.append("    (void)A; (void)B; (void)C; (void)R; (void)L; (void)IV; (void)BT; (void)JT;")
+            lines.append("    (void)A; (void)B; (void)C; (void)R; (void)L; (void)IV; (void)BKV; (void)BT; (void)JT;")
+            if local_regs:
+                lines.append("    alignas(16) float vf[32][4]; std::memcpy(vf, st.vf, sizeof vf);")
+                lines.append("    int32_t vi[16]; std::memcpy(vi, st.vi, sizeof vi);")
+                lines.append("    alignas(16) float acc[4]; std::memcpy(acc, st.acc, sizeof acc);")
             lines.append("    switch (pc)")
             lines.append("    {")
             for f in g:
@@ -643,6 +675,10 @@ class Gen:
                             m = exit_const.search(line)
                             if m:
                                 line = line[:m.start()] + "c.cyc = cyc; " + jump(int(m.group(1), 16)) + line[m.end():]
+                    if local_regs:
+                        line = reg_sub.sub(lambda mm: mm.group(1), line)
+                        if "return" in line:
+                            line = re.sub(r"\breturn\b", flush + "return", line)
                     lines.append(line)
                 lines.append("    }")
             lines.append("}")
@@ -672,7 +708,7 @@ class Gen:
         """All blocks of the program in one function: a block's exit jumps straight to the next block's label (or
         through the pc switch for computed targets) instead of returning to a dispatch loop, so there is no call,
         prologue (callee-saved XMM spills) or reload of the context per block. Opt-in: VU1_RECOMP_MERGE=1."""
-        header_starts = ("uint64_t cyc = c.cyc;", "alignas(16) float A[4]", "int32_t IV = 0;", "bool BT = false;",
+        header_starts = ("uint64_t cyc = c.cyc;", "alignas(16) float A[4]", "int32_t IV = 0;", "int32_t BKV = 0;", "bool BT = false;",
                          "uint32_t JT = 0;", "(void)A;")
         lab = lambda pc: f"L_{pc:04x}"
 
@@ -688,9 +724,10 @@ class Gen:
                  "    uint64_t cyc = c.cyc;",
                  "    alignas(16) float A[4] = {}, B[4] = {}, C[4] = {}, R[4] = {}, L[4] = {};",
                  "    int32_t IV = 0;",
+                 "    int32_t BKV = 0;",
                  "    bool BT = false;",
                  "    uint32_t JT = 0;",
-                 "    (void)A; (void)B; (void)C; (void)R; (void)L; (void)IV; (void)BT; (void)JT;",
+                 "    (void)A; (void)B; (void)C; (void)R; (void)L; (void)IV; (void)BKV; (void)BT; (void)JT;",
                  "dispatch:",
                  "    switch (pc)",
                  "    {"]
@@ -827,7 +864,7 @@ class Gen:
             tmp = []
         self.noflag = saved
         text = "\n".join(tmp)
-        pushes = ("vu1rc::fmacvFast<" in text or "vu1rc::fmacv<" in text or "vu1rc::fmac<" in text) and ((p.up >> 21) & 0xF) != 0
+        pushes = ("vu1rc::fmacvFast<" in text or "vu1rc::fmacvRelaxed<" in text or "vu1rc::fmacv<" in text or "vu1rc::fmac<" in text) and ((p.up >> 21) & 0xF) != 0
         reader = branch = False
         if not p.ibit:
             op = (p.lower >> 25) & 0x7F
@@ -941,9 +978,10 @@ class Gen:
                    "    uint64_t cyc = c.cyc;",
                    "    alignas(16) float A[4] = {}, B[4] = {}, C[4] = {}, R[4] = {}, L[4] = {};",
                    "    int32_t IV = 0;",
+                   "    int32_t BKV = 0;",
                    "    bool BT = false;",
                    "    uint32_t JT = 0;",
-                   "    (void)A; (void)B; (void)C; (void)R; (void)L; (void)IV; (void)BT; (void)JT;"]
+                   "    (void)A; (void)B; (void)C; (void)R; (void)L; (void)IV; (void)BKV; (void)BT; (void)JT;"]
             funcs.append(cur)
 
         def close_block(next_pc):
